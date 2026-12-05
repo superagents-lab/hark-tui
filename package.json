@@ -1,0 +1,45 @@
+{
+  "name": "hark-tui",
+  "version": "0.1.0",
+  "description": "Live meeting transcripts in your terminal, on-device, for you and your agents",
+  "type": "module",
+  "license": "MIT",
+  "author": "fatwang2",
+  "keywords": [
+    "transcription",
+    "meeting",
+    "speech-to-text",
+    "tui",
+    "terminal",
+    "agents",
+    "claude-code",
+    "codex",
+    "rex",
+    "macos"
+  ],
+  "bin": {
+    "hark": "bin/hark.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "lua",
+    "native/hark-capture",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build:native": "sh script/build-native.sh",
+    "prepack": "sh script/build-native.sh",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

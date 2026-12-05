@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  appendPost,
+  clearCurrent,
+  createSession,
+  currentSession,
+  formatTranscriptText,
+  languageName,
+  listSessions,
+  parseSince,
+  readDraft,
+  readPosts,
+  readTranscript,
+  renderMarkdown,
+  resolveSession,
+  setCurrent,
+} from "../src/store.js";
+
+const freshEnv = () => ({ HARK_HOME: mkdtempSync(join(tmpdir(), "hark-test-")) });
+
+test("parseSince reads durations, minutes, ISO times and all", () => {
+  const now = Date.parse("2026-12-05T10:00:00Z");
+  assert.equal(parseSince("all", now), null);
+  assert.equal(parseSince(undefined, now), null);
+  assert.equal(parseSince("90s", now), now - 90_000);
+  assert.equal(parseSince("10m", now), now - 600_000);
+  assert.equal(parseSince("1h30m", now), now - 5_400_000);
+  assert.equal(parseSince("5", now), now - 300_000);
+  assert.equal(parseSince("2026-12-05T09:00:00Z", now), Date.parse("2026-12-05T09:00:00Z"));
+  assert.throws(() => parseSince("yesterday-ish", now), /Can't read --since/);
+});
+
+test("a session records finals with wall-clock times and filters by --since", () => {
+  const env = freshEnv();
+  const writer = createSession({ locale: "en-US", source: "system" }, env);
+  const startedAt = Date.parse("2026-12-05T10:00:00Z");
+  writer.markStarted(startedAt);
+  writer.appendFinal({ text: "Good morning.", startMs: 0, endMs: 1200 });
+  writer.appendFinal({ text: "  ", startMs: 1300, endMs: 1400 });
+  writer.appendFinal({ text: "Revenue grew 12%.", startMs: 600_000, endMs: 602_000 });
+
+  const all = readTranscript(writer.id, {}, env);
+  assert.deepEqual(all.map((l) => [l.n, l.text]), [[1, "Good morning."], [2, "Revenue grew 12%."]]);
+  assert.equal(all[1].at, "2026-12-05T10:10:00.000Z");
+
+  const recent = readTranscript(writer.id, { since: Date.parse("2026-12-05T10:05:00Z") }, env);
+  assert.deepEqual(recent.map((l) => l.text), ["Revenue grew 12%."]);
+  assert.deepEqual(readTranscript(writer.id, { after: 1 }, env).map((l) => l.n), [2]);
+  assert.match(formatTranscriptText(all), /^\[\d\d:\d\d:\d\d\] Good morning\.\n\[\d\d:\d\d:\d\d\] Revenue grew 12%\.$/);
+});
+
+test("drafts are written and cleared", () => {
+  const env = freshEnv();
+  const writer = createSession({ locale: "en-US", source: "system" }, env);
+  writer.writeDraft({ text: "still talk" });
+  assert.equal(readDraft(writer.id, env).text, "still talk");
+  writer.writeDraft(null);
+  assert.equal(readDraft(writer.id, env), null);
+});
+
+test("posts append in order and reject empty text", () => {
+  const env = freshEnv();
+  const writer = createSession({ locale: "en-US", source: "system" }, env);
+  appendPost(writer.id, { from: "claude", section: "summary", text: "## Summary\n- one" }, env);
+  appendPost(writer.id, { from: "codex", section: "answer", title: "Q: pricing?", text: "Monthly." }, env);
+  const posts = readPosts(writer.id, env);
+  assert.deepEqual(posts.map((p) => [p.n, p.from, p.section]), [[1, "claude", "summary"], [2, "codex", "answer"]]);
+  assert.throws(() => appendPost(writer.id, { text: "   " }, env), /Nothing to post/);
+});
+
+test("resolveSession prefers the live session, then the newest, and checks explicit ids", () => {
+  const env = freshEnv();
+  assert.throws(() => resolveSession(undefined, env), /No hark sessions yet/);
+  const first = createSession({ locale: "en-US", source: "system" }, env);
+  const second = createSession({ locale: "en-US", source: "system" }, env);
+  assert.notEqual(first.id, second.id);
+  assert.equal(resolveSession(undefined, env), second.id);
+  setCurrent(first.id, env); // this process is alive, so it counts as recording
+  assert.equal(currentSession(env), first.id);
+  assert.equal(resolveSession(undefined, env), first.id);
+  clearCurrent(first.id, env);
+  assert.equal(currentSession(env), null);
+  assert.equal(resolveSession(first.id, env), first.id);
+  assert.throws(() => resolveSession("nope", env), /No hark session "nope"/);
+  assert.equal(listSessions(env).length, 2);
+});
+
+test("finishing writes transcript.md with posts before the transcript", () => {
+  const env = freshEnv();
+  const writer = createSession({ title: "Weekly", locale: "en-US", source: "system" }, env);
+  writer.markStarted(Date.now());
+  writer.appendFinal({ text: "Hello.", startMs: 0, endMs: 500 });
+  appendPost(writer.id, { from: "claude", section: "summary", text: "Short meeting." }, env);
+  const meta = writer.finish();
+  assert.ok(meta.endedAt);
+  const md = renderMarkdown(meta, readTranscript(writer.id, {}, env), readPosts(writer.id, env));
+  assert.ok(md.startsWith("# Weekly"));
+  assert.ok(md.indexOf("Short meeting.") < md.indexOf("Hello."));
+});
+
+test("languageName maps locales to names agents understand", () => {
+  assert.equal(languageName("zh-CN"), "Simplified Chinese");
+  assert.equal(languageName("zh-Hant-TW"), "Traditional Chinese");
+  assert.equal(languageName("en-US"), "English");
+  assert.equal(languageName("ja-JP"), "Japanese");
+});
