@@ -24,7 +24,7 @@ import {
   readMeta,
   readPosts,
   readTranscript,
-  recordedMs,
+  sessionLength,
   renameSession,
   renderMarkdown,
   resolveSession,
@@ -92,7 +92,8 @@ Post options:
 
 Keys in hark: n new · enter open · c continue · e rename · d delete · esc back ·
 space pause · x stop · [ ] pick a segment · a ask · t translate · s summary ·
-i action items · m automatic notes · p choose agent pane (Rex) · tab focus · ↑↓ scroll · q quit
+i action items · m automatic notes · p choose agent pane (Rex) · tab focus · ↑↓ scroll ·
+? all actions · q quit. Footer keys are buttons; click recordings, lines and notes to select.
 
 Automatic notes run notes.command from the settings once per finished segment, e.g.
   "notes": { "command": "${NOTES_EXAMPLE.replace(/"/g, '\\"')}" }
@@ -273,7 +274,7 @@ function cmdShow(args) {
   const lines = readTranscript(id);
   const posts = readPosts(id);
   if (args.json) {
-    console.log(JSON.stringify({ ...meta, recording: currentSession() === id, durationMs: recordedMs(meta), dir: sessionDir(id), posts, lines }));
+    console.log(JSON.stringify({ ...meta, recording: currentSession() === id, durationMs: sessionLength(meta, lines), dir: sessionDir(id), posts, lines }));
     return;
   }
   process.stdout.write(renderMarkdown(meta, lines, posts) + "\n");

@@ -32,6 +32,7 @@ test("a missing helper reports an error instead of throwing", async () => {
 test("parseKeys reads keys, wheel and CJK text", () => {
   assert.deepEqual(parseKeys("s\x1b[A\x1b[<65;3;4M定").map((k) => k.name + (k.text || "")), ["texts", "up", "wheel-down", "text定"]);
   assert.deepEqual(parseKeys("\x03").map((k) => k.name), ["interrupt"]);
+  assert.deepEqual(parseKeys("\x1b[<0;10;5M\x1b[<0;10;5m"), [{ name: "click", x: 9, y: 4 }]);
 });
 
 test("the Rex block is added once, replaced in place, and removed cleanly", () => {

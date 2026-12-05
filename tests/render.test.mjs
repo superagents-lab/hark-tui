@@ -13,6 +13,7 @@ function baseState(overrides = {}) {
     phase: "listening",
     startedAt: Date.parse("2026-12-05T10:00:00Z"),
     now: Date.parse("2026-12-05T10:01:05Z"),
+    elapsedMs: 65_000,
     levelDb: -20,
     lines: [
       { n: 1, at: at(0), text: "Good morning everyone." },
@@ -135,12 +136,19 @@ test("a finished session shows its length, continue dividers and its own keys", 
   ];
   const text = renderScreen(baseState({ phase: "ended", durationMs: 40 * 60_000, lines, runs, segments: segmentLines(lines), draft: "" }), 150, 20, PLAIN).lines.map(strip).join("\n");
   assert.match(text, /■ 40:00/);
-  assert.match(text, /Before the break\.[^\n]*\n[^\n]*── 2 · \d\d:\d\d · continued[^\n]*\n[^\n]*After the break\./);
+  assert.match(text, /Before the break\.[^\n]*\n[^\n]*\n[^\n]*── 2 · \d\d:\d\d · continued[^\n]*\n[^\n]*After the break\./);
   assert.match(text, /c continue recording/);
   assert.doesNotMatch(text, /space pause/);
-  const live = renderScreen(baseState({ priorMs: 60_000 }), 120, 20, PLAIN).lines.map(strip).join("\n");
+  const live = renderScreen(baseState({ elapsedMs: 125_000 }), 120, 20, PLAIN).lines.map(strip).join("\n");
   assert.match(live, /● REC 02:05/);
   assert.match(live, /x stop/);
+});
+
+test("transcript lines have a blank row between them", () => {
+  const rows = renderScreen(baseState({ draft: "" }), 120, 20, PLAIN).lines.map(strip);
+  const first = rows.findIndex((r) => /Good morning everyone\./.test(r));
+  assert.match(rows[first + 1], /^ +│/);
+  assert.match(rows[first + 2], /大家好/);
 });
 
 test("segments: rules in the transcript, notes grouped under them, the selection pinned", () => {
@@ -168,4 +176,34 @@ test("segments: rules in the transcript, notes grouped under them, the selection
   assert.match(text, /segment 1 · esc back to live/);
   const failed = renderScreen(baseState({ notes: { configured: true, enabled: true, state: "error", error: "segment 2: claude exited with code 1" } }), 120, 20, PLAIN).lines.map(strip).join("\n");
   assert.match(failed, /✕ notes: segment 2: claude exited/);
+});
+
+test("clicks: footer buttons, segments, recordings and dialog buttons", () => {
+  const at = (s) => new Date(Date.parse("2026-12-05T10:00:00Z") + s * 1000).toISOString();
+  const lines = [{ n: 1, at: at(0), text: "one" }, { n: 2, at: at(60), text: "two" }];
+  const segments = segmentLines(lines);
+  const posts = [{ n: 1, at: at(70), from: "claude", section: "recap", segment: 2, text: "- two" }];
+  const res = renderScreen(baseState({ lines, segments, posts, draft: "" }), 120, 20, PLAIN);
+  const text = res.lines.map(strip);
+  const footer = text.at(-1);
+  const hitAt = (x, y) => [...res.hits].reverse().find((h) => h.y === y && x >= h.x0 && x < h.x1);
+  assert.deepEqual(hitAt(footer.indexOf("a ask"), 19).key, { name: "text", text: "a" });
+  assert.deepEqual(hitAt(footer.indexOf("space"), 19).key, { name: "text", text: " " });
+  assert.deepEqual(hitAt(footer.indexOf("? more"), 19).key, { name: "text", text: "?" });
+  const lineTwo = text.findIndex((r) => /\d\d:\d\d:\d\d two/.test(r));
+  assert.equal(hitAt(5, lineTwo).segment, 2);
+  const card = text.findIndex((r) => r.includes("Segment 2"));
+  assert.equal(hitAt(100, card).segment, 2);
+
+  const lib = renderScreen({ view: "library", library: { sessions: [{ id: "a", lines: 1, posts: 0 }, { id: "b", lines: 2, posts: 0 }], selected: 0 } }, 80, 12, PLAIN);
+  assert.equal([...lib.hits].find((h) => h.y === 3).session, 1);
+
+  const modal = renderScreen(baseState({ modal: { kind: "confirm", title: "Stop recording?" } }), 100, 24, PLAIN);
+  const row = modal.lines.map(strip).findIndex((r) => r.includes("[ Yes ]"));
+  const yes = modal.hits.find((h) => h.y === row && h.key?.name === "enter");
+  const no = modal.hits.find((h) => h.y === row && h.key?.name === "escape");
+  assert.ok(yes && no && yes.x1 <= no.x0);
+  assert.ok(modal.hits.every((h) => h.y === row), "only the dialog is clickable while it's open");
+  const pick = renderScreen(baseState({ modal: { kind: "pick", title: "Pick", options: [{ label: "A" }, { label: "B" }], selected: 0 } }), 100, 24, PLAIN);
+  assert.deepEqual(pick.hits.filter((h) => h.option != null).map((h) => h.option), [0, 1]);
 });

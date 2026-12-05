@@ -15,9 +15,9 @@ export function levelMeter(db, width = 6) {
   return out;
 }
 
-/** Recorded time: earlier runs of the session plus the one in progress. */
+/** Recorded time so far, without pauses (the TUI works it out). */
 function elapsed(state) {
-  return (state.priorMs || 0) + Math.max(0, state.now - (state.startedAt || state.now));
+  return state.elapsedMs ?? 0;
 }
 
 export function statusBadge(state, colors) {
@@ -63,10 +63,13 @@ export function transcriptRows(lines, draft, width, colors, { runs = [], segment
   const starts = new Map(segments.map((seg) => [seg.startN, seg]));
   const sel = selected ? segments.find((seg) => seg.id === selected) : null;
   let next = 0;
+  // A blank row between lines (and before each rule) keeps sentences apart.
+  const space = () => rows.length && rows.push("");
   for (const line of lines) {
     let resumedAt = null;
     while (next < resumes.length && Date.parse(line.at) >= resumes[next]) resumedAt = resumes[next++];
     const seg = starts.get(line.n);
+    space();
     if (seg) {
       rows.segStart[seg.id] = rows.length;
       const mine = seg.id === selected;
@@ -83,6 +86,7 @@ export function transcriptRows(lines, draft, width, colors, { runs = [], segment
     });
   }
   if (draft) {
+    space();
     wrap(sanitize(draft), textW).forEach((part, i) => {
       rows.push((i === 0 ? colors.dim("   …     ") : " ".repeat(gutter)) + colors.italicDim(part));
     });
@@ -144,6 +148,7 @@ export function postRows(posts, pending, width, colors, { segments = [], selecte
   const rows = [];
   rows.lastStart = 0;
   rows.segStart = {};
+  rows.segOf = []; // the segment each row belongs to, for clicks
   const byId = new Map(segments.map((seg) => [seg.id, seg]));
   const gap = () => rows.length && rows.push("");
   const header = (post) => fit(`${colors.agent(sanitize(post.title || SECTION_TITLES[post.section] || post.section))} ${colors.dim(`· ${sanitize(post.from)} · ${clock(Date.parse(post.at))}`)}`, width);
@@ -190,6 +195,7 @@ export function postRows(posts, pending, width, colors, { segments = [], selecte
       continue;
     }
     rows.segStart[block.segment] = rows.length;
+    const from = rows.length;
     const seg = byId.get(block.segment);
     const mine = block.segment === selected;
     const title = `${mine ? "▶ " : ""}Segment ${block.segment}`;
@@ -202,6 +208,7 @@ export function postRows(posts, pending, width, colors, { segments = [], selecte
       }
     }
     for (const job of block.pending) rows.push(waiting(job));
+    for (let i = from; i < rows.length; i++) rows.segOf[i] = block.segment;
   }
   for (const job of loose) {
     gap();
@@ -250,14 +257,48 @@ function emptyAgent(state, colors, width) {
   return lines;
 }
 
-/** The first set of keys that fits; later sets are shorter. */
-function fitKeys(sets, width, colors) {
-  const k = ([key, label]) => (label ? `${colors.brand(key)} ${colors.dim(label)}` : colors.brand(key));
-  for (const set of sets) {
-    const line = set.map(k).join("  ");
-    if (cells(line) <= width - 2) return line;
+/** The key event a footer button stands for, so a click does what the key does. */
+export function keyEvent(key) {
+  switch (key) {
+    case "space":
+      return { name: "text", text: " " };
+    case "esc":
+      return { name: "escape" };
+    case "enter":
+      return { name: "enter" };
+    case "tab":
+      return { name: "tab" };
+    default:
+      return [...key].length === 1 ? { name: "text", text: key } : null;
   }
-  return sets.at(-1).map(([key]) => colors.brand(key)).join(" ");
+}
+
+/**
+ * The first set of keys that fits; later sets are shorter. Returns the text and its
+ * buttons: { x0, x1, key } with x relative to the start of the text.
+ */
+function fitKeys(sets, width, colors) {
+  const build = (set, labels) => {
+    let text = "";
+    const buttons = [];
+    set.forEach(([key, label], i) => {
+      if (i) text += labels ? "  " : " ";
+      const start = cells(text);
+      text += labels && label ? `${colors.brand(key)} ${colors.dim(label)}` : colors.brand(key);
+      if (key === "[ ]") {
+        buttons.push({ x0: start, x1: start + 1, key: keyEvent("[") }, { x0: start + 2, x1: start + 3, key: keyEvent("]") });
+      } else {
+        const event = keyEvent(key);
+        if (event) buttons.push({ x0: start, x1: cells(text), key: event });
+      }
+    });
+    return { text, buttons };
+  };
+  for (const set of sets) {
+    const built = build(set, true);
+    if (cells(built.text) <= width - 2) return built;
+  }
+  return build(sets.at(-1), false);
 }
 
 const RECORDING = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
@@ -266,15 +307,15 @@ function footerKeys(state, width, colors) {
   if (RECORDING.has(state.phase)) {
     const pause = ["space", state.phase === "paused" ? "resume" : "pause"];
     return fitKeys([
-      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["x", "stop"], ["esc", "back"], ["q", "quit"]],
-      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["m", "notes"], ["x", "stop"]],
-      [["space"], ["[ ]"], ["a"], ["t"], ["m"], ["x"], ["esc"]],
+      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["x", "stop"], ["esc", "back"], ["?", "more"]],
+      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["x", "stop"], ["?", "more"]],
+      [["space"], ["[ ]"], ["a"], ["t"], ["m"], ["x"], ["esc"], ["?"]],
     ], width, colors);
   }
   return fitKeys([
-    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["c", "continue recording"], ["e", "rename"], ["d", "delete"], ["esc", "back"], ["q", "quit"]],
-    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["m", "notes"], ["c", "continue"], ["d", "delete"]],
-    [["[ ]"], ["a"], ["t"], ["m"], ["c"], ["d"], ["esc"]],
+    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["c", "continue recording"], ["e", "rename"], ["d", "delete"], ["esc", "back"], ["?", "more"]],
+    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["c", "continue"], ["d", "delete"], ["?", "more"]],
+    [["[ ]"], ["a"], ["t"], ["m"], ["c"], ["d"], ["esc"], ["?"]],
   ], width, colors);
 }
 
@@ -297,6 +338,7 @@ export function renderScreen(state, width, height, colors = palette(true)) {
   const agentW = wide ? Math.max(34, Math.min(60, Math.round(W * 0.38))) : W;
   const transcriptW = wide ? W - agentW - 3 : W - 2;
 
+  const hits = []; // click targets: { y, x0, x1, key | segment | session | option }
   const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null };
   const tRows = transcriptRows(state.lines, state.draft, transcriptW, colors, segView);
   const notes = state.notes || null;
@@ -332,12 +374,19 @@ export function renderScreen(state, width, height, colors = palette(true)) {
       const p = row === 0 ? agentTitle(agentW - 1) : pWin.visible[row - 1] ?? "";
       lines.push(`${t} ${colors.border("│")} ${padEnd(p, agentW - 1)}`);
     }
+    const agentX = transcriptW + 3;
+    addRowHits(hits, tRows.length ? tWin : null, tRows, 2, bodyH, 0, transcriptW + 1, segmentOfRow);
+    addRowHits(hits, pRows.length ? pWin : null, pRows, 3, bodyH - 1, agentX, W, (rows, i) => rows.segOf[i]);
+    if (notes?.configured) hits.push({ y: 2, x0: agentX, x1: W, key: keyEvent("m") });
   } else {
     const agentH = Math.max(4, Math.min(Math.round(bodyH * 0.4), pRows.length ? pRows.length + 1 : 4));
     const tH = bodyH - agentH - 1;
     tWin = tRows.length ? windowRows(tRows, tH, tFollow, tScroll) : windowRows(emptyTranscript(state, colors), tH, false, 0);
     pWin = pRows.length ? windowRows(pRows, agentH - 1, pFollow, pScroll, pRows.lastStart) : windowRows(emptyAgent(state, colors, W - 2), agentH - 1, false, 0);
     for (let row = 0; row < tH; row++) lines.push(" " + (tWin.visible[row] ?? ""));
+    addRowHits(hits, tRows.length ? tWin : null, tRows, 2, tH, 0, W, segmentOfRow);
+    addRowHits(hits, pRows.length ? pWin : null, pRows, 2 + tH + 2, agentH - 1, 0, W, (rows, i) => rows.segOf[i]);
+    if (notes?.configured) hits.push({ y: 2 + tH + 1, x0: 0, x1: W, key: keyEvent("m") });
     lines.push(colors.border("─".repeat(W)));
     lines.push(" " + agentTitle(W - 2));
     for (let row = 0; row < agentH - 1; row++) lines.push(" " + (pWin.visible[row] ?? ""));
@@ -352,38 +401,67 @@ export function renderScreen(state, width, height, colors = palette(true)) {
     const scrollHint = state.selectedSegment != null
       ? colors.warn(` segment ${state.selectedSegment} · esc back to live `)
       : !state.follow && state.focus !== "agent" ? colors.warn(" paused scroll · G latest ") : "";
-    footer = spread(` ${footerKeys(state, W - cells(scrollHint), colors)}`, scrollHint, W);
+    const keys = footerKeys(state, W - cells(scrollHint), colors);
+    footer = spread(` ${keys.text}`, scrollHint, W);
+    for (const b of keys.buttons) hits.push({ y: H - 1, x0: b.x0 + 1, x1: b.x1 + 1, key: b.key });
+    if (scrollHint) hits.push({ y: H - 1, x0: W - cells(scrollHint), x1: W, key: keyEvent("esc") });
   }
   lines.push(footer);
 
   let out = lines.slice(0, H).map((line) => clip(line, W));
-  if (state.modal) out = renderModal(out, state.modal, W, H, colors);
-  return { lines: out, transcriptMax: tWin.maxScroll, transcriptTop: tWin.top, postsMax: pWin.maxScroll, postsTop: pWin.top };
+  let modalHits = null;
+  if (state.modal) ({ lines: out, hits: modalHits } = renderModal(out, state.modal, W, H, colors));
+  const agentArea = wide ? { x: transcriptW + 2, y: 2 } : { x: 0, y: H - 2 - (pWin.visible.length + 1) };
+  return { lines: out, hits: modalHits || hits, agentArea, transcriptMax: tWin.maxScroll, transcriptTop: tWin.top, postsMax: pWin.maxScroll, postsTop: pWin.top };
 }
 
+/** Buttons on one line: [ Label ] each, with their click targets. */
+function buttonRow(buttons, colors) {
+  let text = "";
+  const targets = [];
+  buttons.forEach(([label, key, primary], i) => {
+    if (i) text += "  ";
+    const start = cells(text);
+    const face = `[ ${label} ]`;
+    text += primary ? colors.brandBold(face) : colors.dim(face);
+    targets.push({ x0: start, x1: cells(text), key });
+  });
+  return { text, targets };
+}
+
+/** A dialog over the screen. Returns its lines and its click targets (only those count). */
 export function renderModal(base, modal, W, H, colors) {
   const boxW = Math.min(W - 4, 72);
   const inner = boxW - 4;
   const body = [];
-  body.push(colors.bold(modal.title));
-  if (modal.subtitle) for (const part of wrap(modal.subtitle, inner)) body.push(colors.dim(part));
-  body.push("");
+  const bodyHits = []; // per body row: [{ x0, x1, key | option }]
+  const add = (text, targets = null) => {
+    if (targets) bodyHits[body.length] = targets;
+    body.push(text);
+  };
+  const buttons = (list, hint = "") => {
+    const row = buttonRow(list, colors);
+    add(row.text + (hint ? colors.dim(`   ${hint}`) : ""), row.targets);
+  };
+  add(colors.bold(modal.title));
+  if (modal.subtitle) for (const part of wrap(modal.subtitle, inner)) add(colors.dim(part));
+  add("");
   if (modal.kind === "input") {
     const value = modal.value || "";
     const shown = cells(value) > inner - 2 ? "…" + [...value].slice(-(inner - 4)).join("") : value;
-    body.push(colors.selected(padEnd(`${shown}▏`, inner)));
-    if (!value && modal.placeholder) body.push(colors.dim(fit(modal.placeholder, inner)));
-    body.push("");
-    body.push(colors.dim("enter send · esc cancel"));
+    add(colors.selected(padEnd(`${shown}▏`, inner)));
+    if (!value && modal.placeholder) add(colors.dim(fit(modal.placeholder, inner)));
+    add("");
+    buttons([[modal.action || "Send", { name: "enter" }, true], ["Cancel", { name: "escape" }]], "enter · esc");
   } else if (modal.kind === "pick") {
     modal.options.forEach((opt, i) => {
       const row = padEnd(fit(`${opt.label}${opt.hint ? colors.dim(`  ${opt.hint}`) : ""}`, inner), inner);
-      body.push(i === modal.selected ? colors.selected(row) : row);
+      add(i === modal.selected ? colors.selected(row) : row, [{ x0: 0, x1: inner, option: i }]);
     });
-    body.push("");
-    body.push(colors.dim("↑↓ choose · enter select · esc cancel"));
+    add("");
+    buttons([["Select", { name: "enter" }, true], ["Cancel", { name: "escape" }]], "↑↓ enter · esc");
   } else if (modal.kind === "confirm") {
-    body.push(colors.dim("enter/y yes · esc/n no"));
+    buttons([["Yes", { name: "enter" }, true], ["No", { name: "escape" }]], "y · n");
   }
   const top = Math.max(1, Math.floor((H - body.length - 2) / 2));
   const left = Math.max(0, Math.floor((W - boxW) / 2));
@@ -396,7 +474,27 @@ export function renderModal(base, modal, W, H, colors) {
   put(top, b("╭" + "─".repeat(boxW - 2) + "╮"));
   body.forEach((line, i) => put(top + 1 + i, `${b("│")} ${padEnd(line, inner)} ${b("│")}`));
   put(top + 1 + body.length, b("╰" + "─".repeat(boxW - 2) + "╯"));
-  return out;
+  const hits = [];
+  bodyHits.forEach((targets, i) => {
+    for (const t of targets || []) hits.push({ ...t, y: top + 1 + i, x0: left + 2 + t.x0, x1: left + 2 + t.x1 });
+  });
+  return { lines: out, hits };
+}
+
+/** The segment a transcript row is in: the last segment that starts at or before it. */
+function segmentOfRow(rows, index) {
+  let found;
+  for (const [id, start] of Object.entries(rows.segStart || {})) if (start <= index && (found == null || start >= rows.segStart[found])) found = id;
+  return found == null ? undefined : Number(found);
+}
+
+/** Click targets for the visible rows of a pane that belong to a segment. */
+function addRowHits(hits, win, rows, y0, height, x0, x1, segmentOf) {
+  if (!win) return;
+  for (let r = 0; r < Math.min(height, win.visible.length); r++) {
+    const segment = segmentOf(rows, win.top + r);
+    if (segment != null) hits.push({ y: y0 + r, x0, x1, segment });
+  }
 }
 
 function shortDate(iso) {
@@ -427,8 +525,9 @@ export function renderLibrary(state, width, height, colors = palette(true)) {
   const H = Math.max(8, height);
   const lib = state.library || { sessions: [], selected: 0 };
   const lines = [];
+  const hits = [];
   const rec = state.recording;
-  const right = rec ? `${colors.live(`● REC ${duration(rec.elapsedMs || 0)}`)} ${colors.dim(rec.id)} ` : "";
+  const right = rec ? `${rec.paused ? colors.warn(`❚❚ PAUSED ${duration(rec.elapsedMs || 0)}`) : colors.live(`● REC ${duration(rec.elapsedMs || 0)}`)} ${colors.dim(rec.id)} ` : "";
   lines.push(spread(` ${colors.brandBold("hark")}  ${colors.bold("Recordings")}${colors.dim(`  ${lib.sessions.length}`)}`, right, W));
   lines.push(colors.border("─".repeat(W)));
 
@@ -440,6 +539,7 @@ export function renderLibrary(state, width, height, colors = palette(true)) {
     const rows = libraryRows(lib.sessions, W - 2, colors, lib.selected);
     const top = Math.max(0, Math.min(lib.selected - Math.floor(bodyH / 2), rows.length - bodyH));
     body = rows.slice(top, top + bodyH).map((r) => " " + r);
+    body.forEach((_, i) => hits.push({ y: 2 + i, x0: 0, x1: W, session: top + i }));
   }
   for (let i = 0; i < bodyH; i++) lines.push(body[i] ?? "");
 
@@ -449,14 +549,17 @@ export function renderLibrary(state, width, height, colors = palette(true)) {
   else if (state.notice) footer = ` ${colors.ok(fit(state.notice, W - 2))}`;
   else {
     const open = rec ? [["n", "new"], ["enter", "open"]] : [["n", "new recording"], ["enter", "open"]];
-    footer = " " + fitKeys([
-      [...open, ["c", "continue"], ["e", "rename"], ["d", "delete"], ["↑↓", "select"], ["q", "quit"]],
-      [["n", "new"], ["enter", "open"], ["c", "continue"], ["d", "delete"], ["q", "quit"]],
-      [["n"], ["enter"], ["c"], ["d"], ["q"]],
+    const keys = fitKeys([
+      [...open, ["c", "continue"], ["e", "rename"], ["d", "delete"], ["q", "quit"], ["?", "more"]],
+      [["n", "new"], ["enter", "open"], ["c", "continue"], ["d", "delete"], ["?", "more"]],
+      [["n"], ["enter"], ["c"], ["d"], ["q"], ["?"]],
     ], W - 1, colors);
+    footer = " " + keys.text;
+    for (const b of keys.buttons) hits.push({ y: H - 1, x0: b.x0 + 1, x1: b.x1 + 1, key: b.key });
   }
   lines.push(footer);
   let out = lines.slice(0, H).map((line) => clip(line, W));
-  if (state.modal) out = renderModal(out, state.modal, W, H, colors);
-  return { lines: out, transcriptMax: 0, transcriptTop: 0, postsMax: 0, postsTop: 0 };
+  let modalHits = null;
+  if (state.modal) ({ lines: out, hits: modalHits } = renderModal(out, state.modal, W, H, colors));
+  return { lines: out, hits: modalHits || hits, transcriptMax: 0, transcriptTop: 0, postsMax: 0, postsTop: 0 };
 }

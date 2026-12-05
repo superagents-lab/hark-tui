@@ -7,7 +7,8 @@
 //     trash/<id>/                 deleted sessions, kept until you empty the folder
 //     sessions/<id>/
 //       meta.json                 { id, title, locale, source, startedAt, endedAt,
-//                                   runs: [{ startedAt, endedAt }] }  one per recording run
+//                                   runs: [{ startedAt, endedAt, pausedMs, pausedAt }] }
+//                                   one per recording run; pauses don't count as recorded
 //       transcript.jsonl          finalized lines: { n, at, startMs, endMs, text }
 //       draft.json                the words still being recognized (overwritten)
 //       posts.jsonl               agent results: { n, at, from, section, title, text, segment }
@@ -167,6 +168,21 @@ export class SessionWriter {
     this.updateMeta({ startedAt: meta.startedAt || iso, endedAt: null, runs: [...runsOf(meta), { startedAt: iso, endedAt: null }] });
   }
 
+  /** Pausing and resuming: paused time isn't recorded time. */
+  markPaused(at = Date.now()) {
+    this.updateLastRun((run) => (run.pausedAt ? run : { ...run, pausedAt: new Date(at).toISOString() }));
+  }
+
+  markResumed(at = Date.now()) {
+    this.updateLastRun(closePause(at));
+  }
+
+  updateLastRun(change) {
+    const runs = runsOf(this.meta());
+    if (!runs.length || runs.at(-1).endedAt) return;
+    this.updateMeta({ runs: [...runs.slice(0, -1), change(runs.at(-1))] });
+  }
+
   appendFinal({ text, startMs, endMs }) {
     const clean = String(text || "").trim();
     if (!clean) return null;
@@ -194,7 +210,7 @@ export class SessionWriter {
   finish() {
     this.writeDraft(null);
     const now = new Date().toISOString();
-    const runs = runsOf(this.meta()).map((run) => (run.endedAt ? run : { ...run, endedAt: now }));
+    const runs = runsOf(this.meta()).map((run) => (run.endedAt ? run : { ...closePause(Date.parse(now))(run), endedAt: now }));
     const meta = this.updateMeta({ endedAt: now, runs });
     writeFileSync(join(this.dir, "transcript.md"), renderMarkdown(meta, readTranscript(this.id, {}, this.env), readPosts(this.id, this.env)));
     return meta;
@@ -208,13 +224,38 @@ export function runsOf(meta) {
   return meta.startedAt ? [{ startedAt: meta.startedAt, endedAt: meta.endedAt || null }] : [];
 }
 
-/** Time actually recorded, across runs. An open run counts up to `now`. */
+/** End a run's pause in progress, adding it to the run's paused time. */
+function closePause(at) {
+  return (run) => {
+    if (!run.pausedAt) return run;
+    const { pausedAt, ...rest } = run;
+    return { ...rest, pausedMs: (run.pausedMs || 0) + Math.max(0, at - Date.parse(pausedAt)) };
+  };
+}
+
+/** One run's recorded time: start to end (or `now`), less its pauses. */
+export function runMs(run, now = Date.now()) {
+  const start = Date.parse(run.startedAt);
+  const end = run.endedAt ? Date.parse(run.endedAt) : now;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return 0;
+  const pausing = run.pausedAt ? Math.max(0, end - Date.parse(run.pausedAt)) : 0;
+  return Math.max(0, end - start - (run.pausedMs || 0) - pausing);
+}
+
+/** Time actually recorded, across runs, without pauses. An open run counts up to `now`. */
 export function recordedMs(meta, now = Date.now()) {
-  return runsOf(meta).reduce((sum, run) => {
-    const start = Date.parse(run.startedAt);
-    const end = run.endedAt ? Date.parse(run.endedAt) : now;
-    return sum + (Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : 0);
-  }, 0);
+  return runsOf(meta).reduce((sum, run) => sum + runMs(run, now), 0);
+}
+
+/**
+ * How long a session is: its recorded time, except for a file, which is transcribed
+ * faster than it plays, so its length is the audio's.
+ */
+export function sessionLength(meta, lines) {
+  if (meta.source !== "file") return recordedMs(meta);
+  if (!lines.length) return 0;
+  const last = lines.at(-1);
+  return Math.max(0, Date.parse(last.at) + ((last.endMs ?? 0) - (last.startMs ?? 0)) - Date.parse(lines[0].at));
 }
 
 export function setCurrent(id, env = process.env) {
@@ -262,7 +303,7 @@ export function listSessions(env = process.env) {
         id,
         lines: lines.length,
         posts: posts.length,
-        durationMs: recordedMs(meta),
+        durationMs: sessionLength(meta, lines),
         preview: lines[0]?.text || "",
         lastAt: lines.at(-1)?.at || null,
         recording: id === recording,

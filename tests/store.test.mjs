@@ -169,3 +169,18 @@ test("rename, list details, and delete to the trash", () => {
   assert.throws(() => deleteSession(writer.id, env), /No hark session/);
   assert.throws(() => renameSession("nope", "x", env), /No hark session/);
 });
+
+test("pauses don't count as recorded time", () => {
+  const env = freshEnv();
+  const writer = createSession({ locale: "en-US", source: "system" }, env);
+  const t = Date.parse("2026-12-05T10:00:00Z");
+  writer.markStarted(t);
+  writer.markPaused(t + 60_000);
+  assert.equal(recordedMs(readMeta(writer.id, env), t + 90_000), 60_000); // still paused: frozen
+  writer.markResumed(t + 120_000);
+  assert.equal(recordedMs(readMeta(writer.id, env), t + 150_000), 90_000);
+  writer.markPaused(t + 150_000); // stopped while paused
+  const meta = writer.finish();
+  assert.equal(runsOf(meta)[0].pausedAt, undefined);
+  assert.ok(runsOf(meta)[0].pausedMs >= 60_000);
+});

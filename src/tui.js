@@ -6,7 +6,7 @@ import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages,
 import { startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
 import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
-import { renderScreen } from "./render.js";
+import { keyEvent, renderScreen } from "./render.js";
 import {
   clearCurrent,
   configPath,
@@ -21,6 +21,7 @@ import {
   readTranscript,
   recordedMs,
   renameSession,
+  sessionLength,
   runsOf,
   sessionDir,
   setCurrent,
@@ -101,8 +102,11 @@ export function parseKeys(data) {
     const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(rest);
     if (mouse) {
       const btn = Number(mouse[1]);
-      if (mouse[4] === "M" && btn === 64) found.push({ name: "wheel-up", x: Number(mouse[2]) - 1 });
-      else if (mouse[4] === "M" && btn === 65) found.push({ name: "wheel-down", x: Number(mouse[2]) - 1 });
+      const x = Number(mouse[2]) - 1;
+      const y = Number(mouse[3]) - 1;
+      if (mouse[4] === "M" && btn === 64) found.push({ name: "wheel-up", x, y });
+      else if (mouse[4] === "M" && btn === 65) found.push({ name: "wheel-down", x, y });
+      else if (mouse[4] === "M" && btn === 0) found.push({ name: "click", x, y });
       rest = rest.slice(mouse[0].length);
       continue;
     }
@@ -130,10 +134,11 @@ export function parseKeys(data) {
 }
 
 
-/** A file is transcribed faster than it plays: its length is the audio's, not the clock's. */
-function audioSpan(lines) {
-  if (!lines.length) return 0;
-  return Math.max(0, Date.parse(lines.at(-1).at) + ((lines.at(-1).endMs ?? 0) - (lines.at(-1).startMs ?? 0)) - Date.parse(lines[0].at));
+/** Recorded time of a recording in progress: earlier runs, plus this one without its pauses. */
+function elapsedMs(r, now = Date.now()) {
+  if (!r.startedAt) return r.priorMs;
+  const pausing = r.pausedAt ? now - r.pausedAt : 0;
+  return r.priorMs + Math.max(0, now - r.startedAt - r.pausedMs - pausing);
 }
 
 const popCodePoint = (str) => [...String(str || "")].slice(0, -1).join("");
@@ -188,7 +193,7 @@ export async function runTui(options = {}) {
       return {
         ...ui,
         library,
-        recording: rec ? { id: rec.id, elapsedMs: rec.priorMs + (rec.startedAt ? Date.now() - rec.startedAt : 0) } : null,
+        recording: rec ? { id: rec.id, elapsedMs: elapsedMs(rec), paused: rec.phase === "paused" } : null,
       };
     }
     const live = Boolean(rec && rec.id === viewing.id);
@@ -203,8 +208,8 @@ export async function runTui(options = {}) {
       phase: live ? rec.phase : "ended",
       downloadPercent: live ? rec.downloadPercent : 0,
       startedAt: live ? rec.startedAt : null,
-      priorMs: live ? rec.priorMs : 0,
-      durationMs: viewing.meta.source === "file" ? audioSpan(viewing.lines) : recordedMs(viewing.meta),
+      elapsedMs: live ? elapsedMs(rec) : 0,
+      durationMs: sessionLength(viewing.meta, viewing.lines),
       levelDb: live ? rec.levelDb : null,
       lines: viewing.lines,
       draft: live ? rec.draft : "",
@@ -347,6 +352,8 @@ export async function runTui(options = {}) {
       downloadPercent: 0,
       startedAt: null,
       priorMs: recordedMs(writer.meta()),
+      pausedMs: 0,
+      pausedAt: null,
       levelDb: null,
       draft: "",
       draftTimer: null,
@@ -377,8 +384,20 @@ export async function runTui(options = {}) {
             r.writer.markStarted(event.startedAt);
           }
           if (event.locale) r.locale = event.locale;
+          if (r.pausedAt) {
+            const now = Date.now();
+            r.pausedMs += now - r.pausedAt;
+            r.pausedAt = null;
+            r.writer.markResumed(now);
+          }
           if (r.phase !== "stopping") r.phase = "listening";
-        } else if (["starting", "paused", "preparing"].includes(event.state) && r.phase !== "stopping") {
+        } else if (event.state === "paused") {
+          if (!r.pausedAt) {
+            r.pausedAt = Date.now();
+            r.writer.markPaused(r.pausedAt);
+          }
+          if (r.phase !== "stopping") r.phase = "paused";
+        } else if (["starting", "preparing"].includes(event.state) && r.phase !== "stopping") {
           r.phase = event.state;
         }
         break;
@@ -496,6 +515,7 @@ export async function runTui(options = {}) {
     ui.modal = {
       kind: "input",
       title: "Rename recording",
+      action: "Save",
       subtitle: id,
       placeholder: "e.g. Weekly product sync",
       value: readMeta(id, env).title || "",
@@ -687,12 +707,15 @@ export async function runTui(options = {}) {
 
   // ---- Segments ----
 
-  /** Step the selection; stepping past the newest goes back to following live. */
+  /**
+   * Step the selection. From live, [ picks the newest segment and ] the first;
+   * stepping past the newest goes back to following live.
+   */
   function stepSegment(delta) {
     const segments = segmentLines(viewing.lines);
     if (!segments.length) return;
     const last = segments.at(-1).id;
-    let next = ui.selectedSegment == null ? (delta < 0 ? last : null) : ui.selectedSegment + delta;
+    let next = ui.selectedSegment == null ? (delta < 0 ? last : 1) : ui.selectedSegment + delta;
     if (next != null && next > last) next = null;
     if (next != null) next = Math.max(1, next);
     selectSegment(next);
@@ -818,6 +841,78 @@ export async function runTui(options = {}) {
     schedule();
   }
 
+  // ---- Mouse and the actions menu ----
+
+  /** A click does what its target's key does, or selects what's under it. */
+  function handleClick(x, y) {
+    const hit = [...(layout.hits || [])].reverse().find((h) => h.y === y && x >= h.x0 && x < h.x1);
+    if (ui.modal) {
+      if (!hit) return;
+      if (hit.option != null) {
+        ui.modal.selected = hit.option;
+        handleModalKey({ name: "enter" });
+      } else if (hit.key) handleModalKey(hit.key);
+      return;
+    }
+    if (!hit) return;
+    if (hit.key) handleKey(hit.key);
+    else if (hit.session != null) {
+      // First click selects, a click on the selected row opens it.
+      if (library.selected === hit.session) {
+        const s = selectedSession();
+        if (s) showSession(s.id);
+      } else {
+        library.selected = hit.session;
+        schedule();
+      }
+    } else if (hit.segment != null) selectSegment(hit.segment === ui.selectedSegment ? null : hit.segment);
+  }
+
+  /** Every action for where you are, with its key: for when you don't remember the key. */
+  function menuActions() {
+    const a = (label, key) => ({ label, hint: key, value: keyEvent(key) });
+    if (ui.view === "library") {
+      const s = selectedSession();
+      return [
+        a("New recording", "n"),
+        ...(s ? [a("Open the selected recording", "enter"), a("Continue recording into it", "c"), a("Rename it", "e"), a("Delete it", "d")] : []),
+        ...(rec ? [a("Back to the recording", "esc")] : []),
+        a("Light or dark colors", "T"),
+        a("Quit hark", "q"),
+      ];
+    }
+    const live = rec?.id === viewing.id;
+    const seg = ui.selectedSegment;
+    const notesOn = notes?.sessionId === viewing.id && notes.enabled;
+    return [
+      ...(live ? [a(rec.phase === "paused" ? "Resume recording" : "Pause recording", "space"), a("Stop recording", "x")] : [a("Continue recording", "c")]),
+      a("Previous segment", "["),
+      a("Next segment", "]"),
+      a(seg != null ? `Ask about segment ${seg}` : "Ask about the meeting", "a"),
+      a(seg != null ? `Translate segment ${seg}` : "Translate the newest segment", "t"),
+      a("Summary of the meeting", "s"),
+      a("Action items", "i"),
+      a(notesOn ? "Turn automatic notes off" : "Turn automatic notes on", "m"),
+      ...(inRex(env) ? [a("Choose your agent's pane", "p")] : []),
+      ...(live ? [] : [a("Rename", "e"), a("Delete", "d")]),
+      a(seg != null ? "Back to live" : "Back to recordings", "esc"),
+      a("Light or dark colors", "T"),
+      a("Quit hark", "q"),
+    ];
+  }
+
+  function openMenu() {
+    ui.modal = {
+      kind: "pick",
+      title: "Actions",
+      subtitle: "Click one, or press its key next time.",
+      options: menuActions(),
+      selected: 0,
+      onDone: (key) => key && handleKey(key),
+    };
+    schedule();
+  }
+
   function confirm(title, subtitle, action) {
     ui.modal = { kind: "confirm", title, subtitle, onDone: (yes) => yes && action() };
     schedule();
@@ -858,9 +953,12 @@ export async function runTui(options = {}) {
     const live = rec?.id === viewing.id;
     if (key.name === "up" || ch === "k") scrollBy(-1);
     else if (key.name === "down" || ch === "j") scrollBy(1);
-    else if (key.name === "wheel-up") scrollBy(-3);
-    else if (key.name === "wheel-down") scrollBy(3);
-    else if (key.name === "pageup") scrollBy(-(term.height - 6));
+    else if (key.name === "wheel-up" || key.name === "wheel-down") {
+      // The wheel scrolls the pane under the pointer.
+      const a = layout.agentArea;
+      if (a && key.x != null) ui.focus = key.x >= a.x && key.y >= a.y ? "agent" : "transcript";
+      scrollBy(key.name === "wheel-up" ? -3 : 3);
+    } else if (key.name === "pageup") scrollBy(-(term.height - 6));
     else if (key.name === "pagedown") scrollBy(term.height - 6);
     else if (key.name === "home" || ch === "g") scrollBy(-1e9);
     else if (key.name === "end" || ch === "G") scrollBy(1e9);
@@ -898,6 +996,11 @@ export async function runTui(options = {}) {
       quit({ ask: false });
       return;
     }
+    if (key.name === "click") {
+      handleClick(key.x, key.y);
+      schedule();
+      return;
+    }
     if (ui.modal) {
       handleModalKey(key);
       return;
@@ -907,6 +1010,10 @@ export async function runTui(options = {}) {
       dark = !dark;
       colors = palette(dark);
       schedule();
+      return;
+    }
+    if (ch === "?") {
+      openMenu();
       return;
     }
     if (ui.view === "library") handleLibraryKey(key, ch);

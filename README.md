@@ -70,6 +70,7 @@ In the recordings list:
 | `c` | continue recording into it |
 | `e` | rename it |
 | `d` | delete it (it moves to `~/.hark/trash`) |
+| `?` | all actions, in a menu |
 | `q` | quit |
 
 In a recording:
@@ -85,14 +86,22 @@ In a recording:
 | `s` | ask for a summary of the meeting |
 | `i` | ask for the action items |
 | `m` | automatic notes on or off |
+| `?` | all actions, in a menu |
 | `p` | choose which pane is your agent (Rex) |
 | `tab` | switch between transcript and agent panel |
 | `↑` `↓` `j` `k` `PgUp` `PgDn` | scroll (`G` jumps back to live) |
 | `esc` | back to the list (a recording keeps going) |
 | `q` | quit (stops the recording first) |
 
+You don't have to remember the keys: everything in the footer is a button, `?` (or the `more`
+button) lists every action for where you are, and you can click. Click a recording to select it and
+again to open it; click a line or a segment's notes to pick that segment (again to go back to live);
+click the Agent panel's title to turn automatic notes on or off; dialogs have buttons. The wheel
+scrolls the pane under the pointer. (To select text with the mouse, hold Option, or Shift in some
+terminals.)
+
 Lines are saved as they're transcribed; when a recording stops, hark also writes it out as
-Markdown.
+Markdown. Paused time doesn't count toward a recording's length.
 
 ## Segments
 
