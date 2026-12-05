@@ -6,9 +6,15 @@ hark listens to whatever your Mac is playing (a Zoom, Meet or Teams call, a vide
 shows the transcript as it's spoken. Transcription runs on your Mac with Apple's on-device speech
 recognition: no audio leaves the machine, and there is no model to download or manage.
 
-hark doesn't summarize or translate anything itself. That's what the agent in the next pane is for:
-press `s`, `t` or `a`, and hark hands the request to your own Claude Code, Codex or other terminal
-agent, which reads the transcript and posts its answer back into hark.
+hark doesn't summarize or translate anything itself. Your agents do, in two ways:
+
+- **Automatic notes**: as the meeting goes, hark cuts the transcript into segments of a minute or
+  two. When a segment ends, a headless agent command you choose (say, Claude Haiku) writes its notes
+  in your language, and keeps an overview of the meeting so far. When you stop, it writes the
+  meeting notes. For a meeting in another language, that's a translation and a summary in one.
+- **Questions**: pick a segment and press `a` (or `t` for a translation), and hark hands the request
+  to the agent you're talking to in the next pane, which reads that segment and posts its answer
+  under it.
 
 ```
 ┌ hark ─────────────────────────────────────┬ your agent ─────────────────────┐
@@ -73,10 +79,12 @@ In a recording:
 | `space` | pause / resume (while recording) |
 | `x` | stop recording (while recording) |
 | `c` `e` `d` | continue, rename, delete (when stopped) |
-| `s` | ask your agent for a summary |
-| `t` | ask for a translation of the last few minutes |
-| `a` | ask a question about the meeting |
+| `[` `]` | pick a segment (both panes jump to it; `esc` goes back to live) |
+| `a` | ask your agent about the picked segment, or about the whole meeting |
+| `t` | ask for a translation of the picked segment (else the newest one) |
+| `s` | ask for a summary of the meeting |
 | `i` | ask for the action items |
+| `m` | automatic notes on or off |
 | `p` | choose which pane is your agent (Rex) |
 | `tab` | switch between transcript and agent panel |
 | `↑` `↓` `j` `k` `PgUp` `PgDn` | scroll (`G` jumps back to live) |
@@ -86,10 +94,37 @@ In a recording:
 Lines are saved as they're transcribed; when a recording stops, hark also writes it out as
 Markdown.
 
+## Segments
+
+Everything after transcription is about segments: notes, questions, translations. hark starts a new
+segment when the speaker pauses after a minute or more, at the next sentence after two minutes, and
+after any silence of 30 seconds (or when you continue a recording). Segments are worked out from the
+transcript, so they never shift while a recording grows. `hark segments` lists them.
+
+## Automatic notes
+
+Set a headless agent command in `~/.hark/config.json`:
+
+```json
+{ "notes": { "command": "claude -p --model haiku --tools \"\" --strict-mcp-config --no-session-persistence", "auto": true } }
+```
+
+Press `m` (or run `hark notes on`) and, for each finished segment, hark runs the command once: the
+segment's transcript (with the previous segment's notes and the overview, for context) on stdin, the
+instructions as its last argument. What it prints becomes the segment's notes. Every three segments
+it refreshes the overview from the notes, and when the recording stops it writes the meeting notes.
+Each run is small and independent, so a long meeting doesn't make it slower. With `"auto": true`,
+notes start with every recording.
+
+Notes come a little after each segment ends: they're notes, not subtitles. Use a fast, cheap model,
+and **give the command no tools** (`--tools ""` for Claude Code): it reads what other people said, and
+nothing they say should be able to run anything. Any command that reads stdin and prints text works,
+e.g. `codex exec` with a read-only sandbox.
+
 ## How hark talks to your agent
 
-hark never calls a model, and never starts an agent of its own. When you press `s`, `t`, `a` or
-`i`, the request goes to the agent you're already working with:
+For automatic notes hark runs only the command you configured. Your questions go to the agent
+you're already working with, never to a new one: when you press `a`, `t`, `s` or `i`:
 
 1. **Inside [Rex](https://www.superlogical.com/rex)**: hark types a one-line request into your
    agent's pane. The request tells the agent how to read the transcript and how to post the result
@@ -104,10 +139,13 @@ and without hark's screen in front of it:
 ```sh
 hark status --json                  # is hark open, is it recording, which session
 hark sessions --json                # every recording
-hark show <id> [--json]             # a session's details, agent posts and transcript
-hark transcript --since 10m         # the last ten minutes (of the live session, by default)
+hark show <id> [--json]             # a session's details, notes, answers and transcript
+hark segments                       # the segments, and which have notes
+hark transcript --segment 7         # one segment (of the live session, by default)
+hark transcript --since 10m         # or the last ten minutes
 hark transcript --follow            # keep printing new lines
-hark post --section summary --from claude < summary.md   # shows up in hark's Agent panel
+hark post --segment 7 --section answer --from claude < answer.md   # shows up under segment 7
+hark notes on | off | status        # automatic notes in the open hark
 
 hark record [--locale en-US] [--mic] [--title …]   # have the open hark start recording
 hark continue <id>                  # record more into an earlier session
@@ -120,7 +158,9 @@ Reading and changing sessions works on the files, whether or not hark is open. R
 hark's screen, so `record`, `continue`, `pause`, `resume` and `stop` go to the open hark over a local
 socket. If hark isn't open, an agent in Rex can open it beside itself: `rex split -- hark start`.
 
-Post sections are `summary`, `answer`, `translation`, `action-items` and `note`.
+Post sections are `recap` (one segment's notes), `overview` (the meeting so far; hark shows the
+newest), `summary`, `answer`, `translation`, `action-items` and `note`. With `--segment`, a post
+shows under that segment.
 
 ## Files
 
@@ -134,8 +174,8 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
   sessions/2026-12-05-1000/
     meta.json           title, language, and each recording run's start and end
     transcript.jsonl    one finalized line per row: { n, at, startMs, endMs, text }
+    posts.jsonl         notes and answers: { n, at, from, section, title, text, segment }
     draft.json          the words still being recognized
-    posts.jsonl         what agents posted
     transcript.md       written when the session ends
 ```
 
@@ -148,15 +188,16 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
   "locale": "en-US",
   "replyLanguage": "Simplified Chinese",
   "translateTo": "Simplified Chinese",
-  "translateMinutes": 5,
-  "agent": { "block": "", "submit": true }
+  "agent": { "block": "", "submit": true },
+  "notes": { "command": "", "auto": false }
 }
 ```
 
 - `locale`: the language spoken in meetings. Without it, hark uses your last recording's language,
   then the system language. `hark locales` lists what this Mac supports.
-- `replyLanguage`, `translateTo`: what your agent should answer and translate in. Both default to
-  your system language.
+- `replyLanguage`, `translateTo`: the language for notes and answers, and for translations. Both
+  default to your system language.
+- `notes.command`, `notes.auto`: automatic notes, above.
 - `agent.block`: the Rex pane to send requests to, instead of asking.
 - `agent.submit`: press Return after typing the request into the agent's pane.
 

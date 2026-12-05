@@ -22,7 +22,7 @@ import {
   renameSession,
   renderMarkdown,
   resolveSession,
-  segmentsOf,
+  runsOf,
   setCurrent,
 } from "../src/store.js";
 
@@ -121,7 +121,7 @@ test("continuing a session adds a recording run and keeps numbering lines", () =
   first.markStarted(Date.parse("2026-12-05T10:00:00Z"));
   first.appendFinal({ text: "Part one.", startMs: 0, endMs: 900 });
   const meta1 = first.finish();
-  assert.equal(segmentsOf(meta1).length, 1);
+  assert.equal(runsOf(meta1).length, 1);
 
   const again = openSession(first.id, env);
   again.markStarted(Date.parse("2026-12-05T11:00:00Z"));
@@ -130,8 +130,8 @@ test("continuing a session adds a recording run and keeps numbering lines", () =
   assert.equal(line.n, 2);
   assert.equal(line.at, "2026-12-05T11:00:02.000Z");
   const meta2 = again.finish();
-  assert.equal(segmentsOf(meta2).length, 2);
-  assert.ok(segmentsOf(meta2).every((s) => s.endedAt));
+  assert.equal(runsOf(meta2).length, 2);
+  assert.ok(runsOf(meta2).every((s) => s.endedAt));
   assert.equal(meta2.startedAt, "2026-12-05T10:00:00.000Z");
   assert.throws(() => openSession("missing", env), /No hark session/);
 });

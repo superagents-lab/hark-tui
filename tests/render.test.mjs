@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { levelMeter, markdownRows, renderScreen } from "../src/render.js";
+import { segmentLines } from "../src/segments.js";
 import { PLAIN, cells, sanitize, strip } from "../src/text.js";
 
 function baseState(overrides = {}) {
@@ -128,16 +129,43 @@ test("a finished session shows its length, continue dividers and its own keys", 
     { n: 1, at: "2026-12-05T10:00:00Z", text: "Before the break." },
     { n: 2, at: "2026-12-05T11:00:05Z", text: "After the break." },
   ];
-  const segments = [
+  const runs = [
     { startedAt: "2026-12-05T10:00:00Z", endedAt: "2026-12-05T10:30:00Z" },
     { startedAt: "2026-12-05T11:00:00Z", endedAt: "2026-12-05T11:10:00Z" },
   ];
-  const text = renderScreen(baseState({ phase: "ended", durationMs: 40 * 60_000, lines, segments, draft: "" }), 120, 20, PLAIN).lines.map(strip).join("\n");
+  const text = renderScreen(baseState({ phase: "ended", durationMs: 40 * 60_000, lines, runs, segments: segmentLines(lines), draft: "" }), 150, 20, PLAIN).lines.map(strip).join("\n");
   assert.match(text, /■ 40:00/);
-  assert.match(text, /Before the break\.[^\n]*\n[^\n]*continued \d\d:\d\d:\d\d[^\n]*\n[^\n]*After the break\./);
+  assert.match(text, /Before the break\.[^\n]*\n[^\n]*── 2 · \d\d:\d\d · continued[^\n]*\n[^\n]*After the break\./);
   assert.match(text, /c continue recording/);
   assert.doesNotMatch(text, /space pause/);
   const live = renderScreen(baseState({ priorMs: 60_000 }), 120, 20, PLAIN).lines.map(strip).join("\n");
   assert.match(live, /● REC 02:05/);
   assert.match(live, /x stop/);
+});
+
+test("segments: rules in the transcript, notes grouped under them, the selection pinned", () => {
+  const at = (s) => new Date(Date.parse("2026-12-05T10:00:00Z") + s * 1000).toISOString();
+  const lines = Array.from({ length: 40 }, (_, i) => ({ n: i + 1, at: at(i * 10), startMs: i * 10_000, endMs: i * 10_000 + 8000, text: `line ${i + 1}` }));
+  const segments = segmentLines(lines);
+  assert.ok(segments.length >= 3);
+  const posts = [
+    { n: 1, at: at(130), from: "claude", section: "recap", segment: 1, text: "- Opening remarks" },
+    { n: 2, at: at(140), from: "claude", section: "overview", text: "- The meeting so far" },
+    { n: 3, at: at(150), from: "you", section: "answer", segment: 1, title: "Q: who?", text: "Dana." },
+    { n: 4, at: at(160), from: "claude", section: "summary", text: "Whole meeting." },
+  ];
+  const pending = [{ title: "Translation, segment 2", segment: 2, via: "rex", agent: "claude" }];
+  const state = baseState({ lines, draft: "", segments, posts, pending, selectedSegment: 1, pinSegment: true, notes: { configured: true, enabled: true, state: "working", job: "segment 3" } });
+  const text = renderScreen(state, 140, 40, PLAIN).lines.map(strip).join("\n");
+  assert.match(text, /▶─ 1 · \d\d:\d\d/);
+  assert.match(text, /line 1\b/);
+  assert.match(text, /So far · claude/);
+  assert.match(text, /▶ Segment 1/);
+  assert.match(text, /• Opening remarks/);
+  assert.match(text, /Q: who\? · you/);
+  assert.match(text, /Segment 2[\s\S]*⋯ Translation, segment 2: waiting for claude/);
+  assert.match(text, /notes ⋯ segment 3/);
+  assert.match(text, /segment 1 · esc back to live/);
+  const failed = renderScreen(baseState({ notes: { configured: true, enabled: true, state: "error", error: "segment 2: claude exited with code 1" } }), 120, 20, PLAIN).lines.map(strip).join("\n");
+  assert.match(failed, /✕ notes: segment 2: claude exited/);
 });

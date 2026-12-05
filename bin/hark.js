@@ -6,6 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findCaptureBinary, platformProblem } from "../src/capture.js";
 import { sendControl } from "../src/control.js";
+import { NOTES_EXAMPLE } from "../src/notes.js";
+import { findSegment, isClosed, segmentInfo, segmentLines } from "../src/segments.js";
 import { installRex, uninstallRex } from "../src/install.js";
 import {
   SECTIONS,
@@ -51,8 +53,10 @@ Everything you can do in hark, an agent can do from the command line:
   hark status [--json]               Is hark open, is it recording, which session
   hark sessions [--json]             List recordings
   hark show [<id>] [--json]          A session's details, agent posts and transcript
-  hark transcript [options]          Print a transcript (optionally only recent lines)
+  hark segments [--json]             A session's segments: the unit notes and questions are about
+  hark transcript [options]          Print a transcript, or one segment of it
   hark post [options] [text]         Post a result to a session's Agent panel (text or stdin)
+  hark notes on | off | status       Automatic notes in the open hark (a headless command per segment)
   hark record [options]              Have the open hark start recording
   hark continue <id>                 Have the open hark record more into <id>
   hark pause | resume | stop         Control the recording in the open hark
@@ -73,6 +77,7 @@ Recording options (start, record):
 
 Transcript options:
   --session <id>      Default: the session recording now, else the newest
+  --segment <n>       Only segment n (see \`hark segments\`)
   --since <when>      all (default), 90s, 10m, 1h, or an ISO time
   --json              One JSON object per line
   --follow            Keep printing new lines until the recording stops
@@ -81,12 +86,17 @@ Transcript options:
 Post options:
   --session <id>      Default: the session recording now, else the newest
   --section <name>    ${SECTIONS.join(", ")} (default: note)
+  --segment <n>       What segment it's about: it shows under that segment (recap needs one)
   --from <name>       Who is posting, e.g. claude (default: agent)
   --title <text>      Heading shown above the post
 
 Keys in hark: n new · enter open · c continue · e rename · d delete · esc back ·
-space pause · x stop · s summary · t translate · a ask · i action items ·
-p choose agent pane (Rex) · tab focus · ↑↓/j/k scroll · q quit
+space pause · x stop · [ ] pick a segment · a ask · t translate · s summary ·
+i action items · m automatic notes · p choose agent pane (Rex) · tab focus · ↑↓ scroll · q quit
+
+Automatic notes run notes.command from the settings once per finished segment, e.g.
+  "notes": { "command": "${NOTES_EXAMPLE.replace(/"/g, '\\"')}" }
+Give it no tools: it reads other people's words.
 
 Files live in ${harkHome()} (set HARK_HOME to move them). Settings: ${configPath()}`);
 }
@@ -127,6 +137,14 @@ function printLines(lines, json) {
 
 async function cmdTranscript(args) {
   const id = resolveSession(args.session);
+  if (args.segment != null) {
+    const segments = segmentLines(readTranscript(id));
+    const seg = findSegment(segments, args.segment);
+    if (!seg) fail(`session ${id} has no segment ${args.segment} (it has ${segments.length}). See \`hark segments --session ${id}\`.`);
+    printLines(seg.lines, args.json);
+    if (!isClosed(seg, segments, { live: currentSession() === id })) process.stderr.write(`hark: segment ${seg.id} is still being recorded.\n`);
+    return;
+  }
   const since = parseSince(args.since);
   let lines = readTranscript(id, { since });
   printLines(lines, args.json);
@@ -172,9 +190,10 @@ async function cmdPost(args) {
   const id = resolveSession(args.session);
   const text = args._.slice(1).join(" ") || (await readStdin());
   const section = args.section || "note";
-  const post = appendPost(id, { from: args.from || "agent", section, title: args.title || "", text });
+  if (args.segment != null && !findSegment(segmentLines(readTranscript(id)), args.segment)) fail(`session ${id} has no segment ${args.segment}.`);
+  const post = appendPost(id, { from: args.from || "agent", section, title: args.title || "", text, segment: args.segment ?? null });
   if (args.json) console.log(JSON.stringify(post));
-  else console.log(`Posted ${section} #${post.n} to hark session ${id}.`);
+  else console.log(`Posted ${section}${post.segment ? ` on segment ${post.segment}` : ""} (#${post.n}) to hark session ${id}.`);
 }
 
 async function cmdStatus(args) {
@@ -223,6 +242,31 @@ function cmdSessions(args) {
   }
 }
 
+function cmdSegments(args) {
+  const id = resolveSession(args._[1] || args.session);
+  const segments = segmentLines(readTranscript(id));
+  const live = currentSession() === id;
+  const posts = readPosts(id);
+  const infos = segments.map((seg) => ({
+    ...segmentInfo(seg, segments, { live }),
+    recap: posts.some((p) => p.section === "recap" && p.segment === seg.id),
+    first: seg.lines[0].text,
+  }));
+  if (args.json) {
+    for (const info of infos) console.log(JSON.stringify(info));
+    return;
+  }
+  if (!infos.length) {
+    console.log(`Session ${id} has no transcript yet.`);
+    return;
+  }
+  const hm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+  for (const s of infos) {
+    const state = !s.closed ? " (recording)" : s.recap ? " ✓ notes" : "";
+    console.log(`${String(s.id).padStart(3)}  ${hm(s.startAt)}–${hm(s.endAt)}  lines ${s.from}–${s.to}${state}  ${s.first.slice(0, 60)}`);
+  }
+}
+
 function cmdShow(args) {
   const id = resolveSession(args._[1] || args.session);
   const meta = readMeta(id);
@@ -247,6 +291,29 @@ function cmdDelete(args) {
   if (!id) fail("usage: hark delete <id>   (see `hark sessions`)");
   const dest = deleteSession(id);
   console.log(`Moved ${id} to ${dest}.`);
+}
+
+async function cmdNotes(action, args) {
+  let reply;
+  try {
+    reply = await sendControl({ cmd: "notes", action, session: args.session }, process.env, 5000);
+  } catch (err) {
+    if (err.code !== "not_running") fail(err.message);
+    const command = loadConfig().notes.command;
+    if (action !== "status") fail(`${err.message} Automatic notes run inside hark.`);
+    reply = { ok: true, open: false, enabled: false, configured: Boolean(command), command: command || null };
+  }
+  if (args.json) return console.log(JSON.stringify(reply));
+  if (!reply.ok) fail(reply.error);
+  const command = loadConfig().notes.command;
+  if (!command) {
+    console.log(`Automatic notes aren't set up. Add a headless agent command to ${configPath()}, e.g.\n  "notes": { "command": "${NOTES_EXAMPLE.replace(/"/g, '\\"')}" }`);
+    return;
+  }
+  if (reply.open === false) return console.log(`hark isn't open. Notes command: ${command}`);
+  if (!reply.enabled) return console.log(`Automatic notes are off. Turn them on with \`hark notes on\` (command: ${command}).`);
+  const doing = reply.state === "working" ? `writing ${reply.job}` : reply.state === "error" ? `last attempt failed: ${reply.error}` : "waiting for the next segment";
+  console.log(`Automatic notes are on for ${reply.session} (${reply.from}): ${doing}.`);
 }
 
 /** Commands that act on the recording in the open hark, over its control socket. */
@@ -319,6 +386,13 @@ function cmdDoctor() {
       checks.push([false, "speech recognition", (listed.stderr || "could not query").trim()]);
     }
   }
+  const notesCommand = loadConfig().notes.command;
+  if (notesCommand) {
+    const bin = notesCommand.trim().split(/\s+/)[0];
+    const found = spawnSync("/bin/sh", ["-c", `command -v ${JSON.stringify(bin)}`], { encoding: "utf8" });
+    const noTools = /--tools\s+(""|'')/.test(notesCommand);
+    checks.push([found.status === 0, "automatic notes", found.status === 0 ? `${notesCommand}${noTools || !/^claude\b/.test(bin) ? "" : '  (add --tools "" so it can\'t run anything)'}` : `${bin} not found`]);
+  } else checks.push([true, "automatic notes", "off: set notes.command to turn them on (see `hark notes`)"]);
   checks.push([true, "data folder", harkHome()]);
   checks.push([true, "in Rex", process.env.REX_BLOCK ? "yes: agent requests go to a pane beside hark" : "no: agent prompts are copied to the clipboard"]);
   for (const [ok, name, detail] of checks) console.log(`${ok ? "✓" : "✗"} ${name}${detail ? `: ${detail}` : ""}`);
@@ -378,6 +452,13 @@ async function main() {
       return cmdControl({ cmd: command }, args);
     case "show":
       return cmdShow(args);
+    case "segments":
+      return cmdSegments(args);
+    case "notes": {
+      const action = args._[1] || "status";
+      if (!["on", "off", "status"].includes(action)) fail("usage: hark notes on | off | status [--session <id>]");
+      return cmdNotes(action, args);
+    }
     case "rename":
       return cmdRename(args);
     case "delete":

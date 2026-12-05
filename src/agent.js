@@ -36,33 +36,37 @@ export const TASKS = {
   actions: { section: "action-items", title: "Action items" },
 };
 
-function taskSentence(task, { question, translateTo, translateMinutes }) {
+function taskSentence(task, { question, translateTo, segment }) {
+  const where = segment ? `segment ${segment} of the meeting` : "the meeting";
   switch (task) {
     case "summary":
       return "Summarize the meeting so far: key points, decisions, and open questions.";
     case "translate":
-      return `Translate the last ${translateMinutes} minutes of the meeting into ${translateTo}.`;
+      return `Translate ${where} into ${translateTo}, sentence by sentence.`;
     case "actions":
       return "List the action items from the meeting so far, with owners and due dates when they were said.";
     case "ask":
-      return `Answer this question about the meeting: ${question}`;
+      return `Answer this question about ${where}: ${question}`;
     default:
       throw new Error(`Unknown task ${task}`);
   }
 }
 
 /**
- * The one-line prompt typed into an agent's pane. It tells the agent where the
+ * The one-line request typed into an agent's pane. It tells the agent where the
  * transcript is and how to post the result back, instead of pasting the transcript.
+ * With a segment, both the reading and the reply are about that segment.
  */
-export function buildPanePrompt(task, { sessionId, cmd = "hark", question = "", sinceArg = null, replyLanguage, translateTo, translateMinutes = 5 }) {
+export function buildPanePrompt(task, { sessionId, cmd = "hark", question = "", segment = null, replyLanguage, translateTo }) {
   const { section } = TASKS[task];
-  // A finished recording's last minutes are pinned to a time; a live one's are relative.
-  const since = task === "translate" ? ` --since ${sinceArg || `${translateMinutes}m`}` : "";
+  const seg = segment ? ` --segment ${segment}` : "";
+  const read = segment
+    ? `Read it with \`${cmd} transcript --session ${sessionId}${seg}\`, and the rest of the meeting with \`${cmd} show ${sessionId}\` if you need context`
+    : `Read the transcript with \`${cmd} transcript --session ${sessionId}\``;
   return [
-    `[hark] ${taskSentence(task, { question, translateTo, translateMinutes })}`,
-    `Read the transcript with \`${cmd} transcript --session ${sessionId}${since}\` (on-device speech recognition, so expect some misheard words).`,
-    `Reply in ${replyLanguage}, in Markdown, and post the result back to hark by piping it to \`${cmd} post --session ${sessionId} --section ${section} --from <your name>\`.`,
+    `[hark] ${taskSentence(task, { question, translateTo, segment })}`,
+    `${read} (on-device speech recognition, so expect some misheard words).`,
+    `Reply in ${replyLanguage}, in Markdown, and post the result back to hark by piping it to \`${cmd} post --session ${sessionId}${seg} --section ${section} --from <your name>\`.`,
   ].join(" ");
 }
 
@@ -71,7 +75,6 @@ export function languages(config, locale) {
   return {
     replyLanguage: config.replyLanguage || languageName(sys),
     translateTo: config.translateTo || languageName(sys === locale ? "en" : sys),
-    translateMinutes: Number(config.translateMinutes) || 5,
   };
 }
 

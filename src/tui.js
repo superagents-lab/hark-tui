@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
 import { startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
+import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
 import { renderScreen } from "./render.js";
 import {
   clearCurrent,
@@ -20,11 +21,12 @@ import {
   readTranscript,
   recordedMs,
   renameSession,
-  segmentsOf,
+  runsOf,
   sessionDir,
   setCurrent,
   systemLocale,
 } from "./store.js";
+import { findSegment, segmentLines } from "./segments.js";
 import { palette, screenFrame } from "./text.js";
 
 const out = (text) => process.stdout.write(text);
@@ -128,6 +130,12 @@ export function parseKeys(data) {
 }
 
 
+/** A file is transcribed faster than it plays: its length is the audio's, not the clock's. */
+function audioSpan(lines) {
+  if (!lines.length) return 0;
+  return Math.max(0, Date.parse(lines.at(-1).at) + ((lines.at(-1).endMs ?? 0) - (lines.at(-1).startMs ?? 0)) - Date.parse(lines[0].at));
+}
+
 const popCodePoint = (str) => [...String(str || "")].slice(0, -1).join("");
 const RECORDING_PHASES = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
 
@@ -157,6 +165,8 @@ export async function runTui(options = {}) {
     error: "",
     modal: null,
     agentTarget: "",
+    selectedSegment: null, // a segment picked with [ ]; null follows the live end
+    pinSegment: false, // scroll both panes to the selected segment until you scroll
     now: Date.now(),
   };
   const library = { sessions: [], selected: 0 };
@@ -171,6 +181,7 @@ export async function runTui(options = {}) {
   let drawTimer = null;
   let noticeTimer = null;
   let control = null;
+  let notes = null; // the NotesWorker, for one session at a time
 
   function viewModel() {
     if (ui.view === "library") {
@@ -193,14 +204,18 @@ export async function runTui(options = {}) {
       downloadPercent: live ? rec.downloadPercent : 0,
       startedAt: live ? rec.startedAt : null,
       priorMs: live ? rec.priorMs : 0,
-      durationMs: recordedMs(viewing.meta),
+      durationMs: viewing.meta.source === "file" ? audioSpan(viewing.lines) : recordedMs(viewing.meta),
       levelDb: live ? rec.levelDb : null,
       lines: viewing.lines,
       draft: live ? rec.draft : "",
       posts: viewing.posts,
       pending: pending.get(viewing.id) || [],
-      segments: segmentsOf(viewing.meta),
+      runs: runsOf(viewing.meta),
+      segments: segmentLines(viewing.lines),
       otherRecording: rec && !live ? rec.id : elsewhere,
+      notes: notes?.sessionId === viewing.id
+        ? { configured: true, enabled: notes.enabled, from: notes.from, ...notes.status }
+        : { configured: Boolean(config.notes.command), enabled: false },
     };
   }
 
@@ -263,7 +278,7 @@ export async function runTui(options = {}) {
   function showSession(id) {
     unwatchViewing();
     viewing = { id, meta: readMeta(id, env), lines: readTranscript(id, {}, env), posts: readPosts(id, env) };
-    Object.assign(ui, { view: "session", follow: true, scroll: 0, postFollow: true, postScroll: 0, focus: "transcript" });
+    Object.assign(ui, { view: "session", follow: true, scroll: 0, postFollow: true, postScroll: 0, focus: "transcript", selectedSegment: null, pinSegment: false });
     const dir = sessionDir(id, env);
     watched = ["transcript.jsonl", "posts.jsonl", "meta.json"].map((f) => join(dir, f));
     for (const file of watched) watchFile(file, { interval: 400 }, reloadViewing);
@@ -290,7 +305,9 @@ export async function runTui(options = {}) {
         const idx = jobs.findIndex((job) => job.section === post.section);
         if (idx >= 0) jobs.splice(idx, 1);
       }
-      setNotice(`${fresh.at(-1).from} posted ${fresh.at(-1).title || fresh.at(-1).section}`);
+      // Automatic notes arrive every segment; only replies to you get a notice.
+      const reply = fresh.filter((p) => !["recap", "overview"].includes(p.section)).at(-1);
+      if (reply) setNotice(`${reply.from} posted ${reply.title || reply.section}${reply.segment ? ` on segment ${reply.segment}` : ""}`);
     }
     viewing.posts = posts;
     schedule();
@@ -343,6 +360,7 @@ export async function runTui(options = {}) {
     r.capture.emitter.on("exit", (code, stderr) => onCaptureExit(r, code, stderr));
     showSession(r.id);
     if (continueId) setNotice(`Continuing ${r.id}.`);
+    if (config.notes.command && config.notes.auto) setNotes(r.id, true);
     return r.id;
   }
 
@@ -377,6 +395,7 @@ export async function runTui(options = {}) {
         const line = r.writer.appendFinal({ text: event.text, startMs: event.startMs, endMs: event.endMs });
         if (line && viewing?.id === r.id) viewing.lines.push(line);
         r.draft = "";
+        if (notes?.sessionId === r.id) notes.kick();
         break;
       }
       case "level":
@@ -415,6 +434,8 @@ export async function runTui(options = {}) {
     r.writer.finish();
     clearCurrent(r.id, env);
     r.stopped?.();
+    // The last segment is finished now; notes can write it and the meeting notes.
+    if (notes?.sessionId === r.id) notes.kick();
     if (viewing?.id === r.id) reloadViewing();
     if (ui.view === "library") refreshLibrary();
     schedule();
@@ -508,6 +529,7 @@ export async function runTui(options = {}) {
       onDone: (yes) => {
         if (!yes) return;
         try {
+          if (notes?.sessionId === id) setNotes(id, false);
           deleteSession(id, env);
           pending.delete(id);
           showLibrary();
@@ -539,29 +561,29 @@ export async function runTui(options = {}) {
     });
   }
 
-  async function dispatch(task, question = "") {
+  /** The segment a request is about: the one picked with [ ], else for t the newest. */
+  function targetSegment(task) {
+    if (ui.selectedSegment != null) return ui.selectedSegment;
+    if (task === "translate") return segmentLines(viewing.lines).at(-1)?.id ?? null;
+    return null;
+  }
+
+  async function dispatch(task, question = "", segment = targetSegment(task)) {
     const id = viewing.id;
     const info = TASKS[task];
     const lang = languages(config, viewing.meta.locale || defaultLocale());
-    const minutes = lang.translateMinutes;
-    const live = rec?.id === id;
-    // A finished recording's "last few minutes" are its own last minutes, not the clock's.
-    const lastAt = Date.parse(viewing.lines.at(-1)?.at || "") || Date.now();
-    const since = task === "translate" ? (live ? Date.now() : lastAt) - minutes * 60_000 : null;
-    const lines = readTranscript(id, since != null ? { since } : {}, env);
-    if (lines.length === 0) {
-      setNotice(task === "translate" ? `Nothing transcribed in the last ${minutes} minutes.` : "Nothing transcribed yet.", true);
+    if (viewing.lines.length === 0) {
+      setNotice("Nothing transcribed yet.", true);
       return;
     }
     const jobs = (pending.get(id) || []).filter((j) => Date.now() - j.at < 10 * 60_000);
     pending.set(id, jobs);
-    if (task !== "ask" && jobs.some((j) => j.task === task && j.via !== "clipboard")) {
+    if (task !== "ask" && jobs.some((j) => j.task === task && j.segment === segment && j.via !== "clipboard")) {
       setNotice(`Still waiting for the ${info.title.toLowerCase()} you asked for.`, true);
       return;
     }
-    const job = { task, section: info.section, title: info.title, at: Date.now() };
-    const sinceArg = since != null && !live ? new Date(since).toISOString() : null;
-    const prompt = buildPanePrompt(task, { sessionId: id, cmd, question, sinceArg, ...lang });
+    const job = { task, segment, section: info.section, title: segment ? `${info.title}, segment ${segment}` : info.title, at: Date.now() };
+    const prompt = buildPanePrompt(task, { sessionId: id, cmd, question, segment, ...lang });
 
     if (inRex(env)) {
       const target = agentBlock ? { id: agentBlock, label: ui.agentTarget || "agent" } : await choosePane();
@@ -588,13 +610,18 @@ export async function runTui(options = {}) {
   }
 
   function askFlow() {
+    const segment = ui.selectedSegment;
+    const seg = segment != null ? findSegment(segmentLines(viewing.lines), segment) : null;
+    const span = seg ? ` (${new Date(seg.startAt).toTimeString().slice(0, 5)}–${new Date(seg.endAt).toTimeString().slice(0, 5)})` : "";
     ui.modal = {
       kind: "input",
-      title: "Ask your agent about the meeting",
-      subtitle: "The question goes to your agent with a pointer to the transcript.",
+      title: segment != null ? `Ask your agent about segment ${segment}${span}` : "Ask your agent about the meeting",
+      subtitle: segment != null
+        ? "The answer shows under the segment. Press esc first to ask about the whole meeting."
+        : "The question goes to your agent with a pointer to the transcript. Pick a segment with [ ] to ask about just that part.",
       placeholder: "e.g. What did we decide about pricing?",
       value: "",
-      onDone: (q) => q && dispatch("ask", q),
+      onDone: (q) => q && dispatch("ask", q, segment),
     };
     schedule();
   }
@@ -615,6 +642,68 @@ export async function runTui(options = {}) {
       ui.agentTarget = pane.label;
       setNotice(`Agent pane: ${pane.label}`);
     });
+  }
+
+  // ---- Automatic notes ----
+
+  /** Turn automatic notes on or off for a session. Returns an error message, or "". */
+  function setNotes(sessionId, on) {
+    if (on && !config.notes.command) {
+      return `Automatic notes need a headless agent command. Set "notes": { "command": "${NOTES_EXAMPLE.replace(/"/g, '\\"')}" } in ${configPath(env)}.`;
+    }
+    if (notes && (notes.sessionId !== sessionId || !on)) {
+      notes.stop();
+      notes.removeAllListeners();
+      notes = null;
+    }
+    if (on) {
+      const lang = languages(config, readMeta(sessionId, env).locale || defaultLocale());
+      notes = new NotesWorker({
+        sessionId,
+        command: config.notes.command,
+        language: lang.replyLanguage,
+        env,
+        isLive: () => rec?.id === sessionId,
+      });
+      notes.on("change", () => schedule());
+      notes.setEnabled(true);
+    }
+    schedule();
+    return "";
+  }
+
+  function notesStatus() {
+    return notes
+      ? { ok: true, session: notes.sessionId, enabled: notes.enabled, from: notes.from, ...notes.status }
+      : { ok: true, session: null, enabled: false, configured: Boolean(config.notes.command), command: config.notes.command || null };
+  }
+
+  function toggleNotes() {
+    const on = !(notes?.sessionId === viewing.id && notes.enabled);
+    const problem = setNotes(viewing.id, on);
+    if (problem) setNotice(problem, true, true);
+    else setNotice(on ? `Automatic notes on: ${commandName(config.notes.command)} writes each segment as it finishes.` : "Automatic notes off.");
+  }
+
+  // ---- Segments ----
+
+  /** Step the selection; stepping past the newest goes back to following live. */
+  function stepSegment(delta) {
+    const segments = segmentLines(viewing.lines);
+    if (!segments.length) return;
+    const last = segments.at(-1).id;
+    let next = ui.selectedSegment == null ? (delta < 0 ? last : null) : ui.selectedSegment + delta;
+    if (next != null && next > last) next = null;
+    if (next != null) next = Math.max(1, next);
+    selectSegment(next);
+  }
+
+  function selectSegment(id) {
+    ui.selectedSegment = id;
+    ui.pinSegment = id != null;
+    ui.follow = id == null;
+    ui.postFollow = id == null;
+    schedule();
   }
 
   // ---- Control socket: the CLI side of every recording action ----
@@ -649,6 +738,15 @@ export async function runTui(options = {}) {
         setNotice(`Recording stopped by \`hark stop\`.`);
         return { ok: true, session: id, lines: readTranscript(id, {}, env).length, dir: sessionDir(id, env) };
       }
+      case "notes": {
+        if (req.action === "status") return notesStatus();
+        const target = req.session || (req.action === "off" ? notes?.sessionId : null) || rec?.id || viewing?.id;
+        if (!target) return fail("No session to take notes on: start recording, or pass --session.");
+        if (!existsSync(join(sessionDir(target, env), "meta.json"))) return fail(`No hark session "${target}".`);
+        const problem = setNotes(target, req.action === "on");
+        if (problem) return fail(problem);
+        return notesStatus();
+      }
       case "record": {
         ui.modal = null;
         const id = startRecording({ continueId: req.continue || null, locale: req.locale || "", source: req.source || "", title: req.title || "" });
@@ -662,6 +760,7 @@ export async function runTui(options = {}) {
   // ---- Keys ----
 
   function scrollBy(delta) {
+    ui.pinSegment = false;
     if (ui.focus === "agent") {
       const top = ui.postFollow ? layout.postsMax : layout.postsTop;
       const next = Math.max(0, Math.min(layout.postsMax, top + delta));
@@ -770,10 +869,14 @@ export async function runTui(options = {}) {
       schedule();
     } else if (key.name === "escape") {
       if (ui.error) setNotice("");
+      else if (ui.selectedSegment != null || !ui.follow || !ui.postFollow) selectSegment(null);
       else showLibrary(viewing.id);
-    } else if (ch === "s") dispatch("summary");
+    } else if (ch === "[") stepSegment(-1);
+    else if (ch === "]") stepSegment(1);
+    else if (ch === "m") toggleNotes();
+    else if (ch === "s") dispatch("summary", "", null);
     else if (ch === "t") dispatch("translate");
-    else if (ch === "i") dispatch("actions");
+    else if (ch === "i") dispatch("actions", "", null);
     else if (ch === "a") askFlow();
     else if (ch === "p") pickPane();
     else if (ch === "q") quit();
@@ -823,6 +926,7 @@ export async function runTui(options = {}) {
     clearInterval(clock);
     clearInterval(libraryTimer);
     unwatchViewing();
+    notes?.stop();
     control?.close();
     process.stdout.off("resize", onResize);
     process.stdin.off("data", onData);

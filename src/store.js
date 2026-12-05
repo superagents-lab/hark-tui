@@ -7,10 +7,10 @@
 //     trash/<id>/                 deleted sessions, kept until you empty the folder
 //     sessions/<id>/
 //       meta.json                 { id, title, locale, source, startedAt, endedAt,
-//                                   segments: [{ startedAt, endedAt }] }  one per recording run
+//                                   runs: [{ startedAt, endedAt }] }  one per recording run
 //       transcript.jsonl          finalized lines: { n, at, startMs, endMs, text }
 //       draft.json                the words still being recognized (overwritten)
-//       posts.jsonl               agent results: { n, at, from, section, title, text }
+//       posts.jsonl               agent results: { n, at, from, section, title, text, segment }
 //       transcript.md             written when the session ends
 import {
   appendFileSync,
@@ -24,6 +24,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { segmentLines } from "./segments.js";
 
 export function harkHome(env = process.env) {
   return env.HARK_HOME || join(homedir(), ".hark");
@@ -68,8 +69,9 @@ export const DEFAULT_CONFIG = {
   locale: "",
   replyLanguage: "",
   translateTo: "",
-  translateMinutes: 5,
   agent: { block: "", submit: true },
+  // Automatic notes: a headless command run once per finished segment (see notes.js).
+  notes: { command: "", auto: false },
 };
 
 export function configPath(env = process.env) {
@@ -78,7 +80,12 @@ export function configPath(env = process.env) {
 
 export function loadConfig(env = process.env) {
   const raw = readJson(configPath(env), {}) || {};
-  return { ...DEFAULT_CONFIG, ...raw, agent: { ...DEFAULT_CONFIG.agent, ...(raw.agent || {}) } };
+  return {
+    ...DEFAULT_CONFIG,
+    ...raw,
+    agent: { ...DEFAULT_CONFIG.agent, ...(raw.agent || {}) },
+    notes: { ...DEFAULT_CONFIG.notes, ...(raw.notes || {}) },
+  };
 }
 
 /** The language agents should answer in, from config or the system locale. */
@@ -157,7 +164,7 @@ export class SessionWriter {
     this.audioStartedAt = startedAt;
     const meta = this.meta();
     const iso = new Date(startedAt).toISOString();
-    this.updateMeta({ startedAt: meta.startedAt || iso, endedAt: null, segments: [...segmentsOf(meta), { startedAt: iso, endedAt: null }] });
+    this.updateMeta({ startedAt: meta.startedAt || iso, endedAt: null, runs: [...runsOf(meta), { startedAt: iso, endedAt: null }] });
   }
 
   appendFinal({ text, startMs, endMs }) {
@@ -187,24 +194,25 @@ export class SessionWriter {
   finish() {
     this.writeDraft(null);
     const now = new Date().toISOString();
-    const segments = segmentsOf(this.meta()).map((seg) => (seg.endedAt ? seg : { ...seg, endedAt: now }));
-    const meta = this.updateMeta({ endedAt: now, segments });
+    const runs = runsOf(this.meta()).map((run) => (run.endedAt ? run : { ...run, endedAt: now }));
+    const meta = this.updateMeta({ endedAt: now, runs });
     writeFileSync(join(this.dir, "transcript.md"), renderMarkdown(meta, readTranscript(this.id, {}, this.env), readPosts(this.id, this.env)));
     return meta;
   }
 }
 
-/** Recording runs; sessions from before segments existed count as one. */
-export function segmentsOf(meta) {
-  if (Array.isArray(meta.segments)) return meta.segments;
+/** Recording runs (one per start or continue); older sessions count as one. */
+export function runsOf(meta) {
+  if (Array.isArray(meta.runs)) return meta.runs;
+  if (Array.isArray(meta.segments)) return meta.segments; // what runs were called at first
   return meta.startedAt ? [{ startedAt: meta.startedAt, endedAt: meta.endedAt || null }] : [];
 }
 
 /** Time actually recorded, across runs. An open run counts up to `now`. */
 export function recordedMs(meta, now = Date.now()) {
-  return segmentsOf(meta).reduce((sum, seg) => {
-    const start = Date.parse(seg.startedAt);
-    const end = seg.endedAt ? Date.parse(seg.endedAt) : now;
+  return runsOf(meta).reduce((sum, run) => {
+    const start = Date.parse(run.startedAt);
+    const end = run.endedAt ? Date.parse(run.endedAt) : now;
     return sum + (Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : 0);
   }, 0);
 }
@@ -330,16 +338,28 @@ export function readPosts(id, env = process.env) {
   return readJsonl(join(sessionDir(id, env), "posts.jsonl"));
 }
 
-export const SECTIONS = ["summary", "answer", "translation", "note", "action-items"];
+// recap: notes on one segment · overview: the meeting so far (only the newest is shown)
+// summary: notes on the whole meeting · answer, translation: replies to a request
+export const SECTIONS = ["recap", "overview", "summary", "answer", "translation", "action-items", "note"];
 
-export function appendPost(id, { from = "agent", section = "note", title = "", text }, env = process.env) {
+export function appendPost(id, { from = "agent", section = "note", title = "", text, segment = null }, env = process.env) {
   const clean = String(text || "").trim();
   if (!clean) throw new Error("Nothing to post: pass the text as an argument or on stdin.");
+  if (!SECTIONS.includes(section)) throw new Error(`Unknown section "${section}". Use one of: ${SECTIONS.join(", ")}.`);
+  const seg = segment == null || segment === "" ? null : Number(segment);
+  if (seg != null && !(Number.isInteger(seg) && seg > 0)) throw new Error(`--segment must be a segment number, not "${segment}".`);
+  if (section === "recap" && seg == null) throw new Error("A recap is about one segment: add --segment <n>.");
   const file = join(sessionDir(id, env), "posts.jsonl");
   const n = readJsonl(file).length + 1;
-  const post = { n, at: new Date().toISOString(), from: String(from), section: String(section), title: String(title || ""), text: clean };
+  const post = { n, at: new Date().toISOString(), from: String(from), section, title: String(title || ""), text: clean };
+  if (seg != null) post.segment = seg;
   appendFileSync(file, JSON.stringify(post) + "\n");
   return post;
+}
+
+function hhmm(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function hhmmss(iso) {
@@ -352,16 +372,50 @@ export function formatTranscriptText(lines) {
   return lines.map((line) => `[${hhmmss(line.at)}] ${line.text}`).join("\n");
 }
 
+/** The newest post of a section, e.g. the current overview. */
+export function latestPost(posts, section) {
+  return posts.filter((p) => p.section === section).at(-1) || null;
+}
+
+/**
+ * The session as one Markdown document: notes first (the newest summary, else the
+ * newest overview), then each segment's recap and the answers about it, then the rest
+ * of what agents posted, then the transcript by segment.
+ */
 export function renderMarkdown(meta, lines, posts = []) {
   const out = [`# ${meta.title || `Meeting ${meta.id}`}`, ""];
   const started = meta.startedAt ? new Date(meta.startedAt).toLocaleString() : "—";
   out.push(`- Started: ${started}`);
   if (meta.endedAt) out.push(`- Ended: ${new Date(meta.endedAt).toLocaleString()}`);
   out.push(`- Language: ${meta.locale || "—"} · Source: ${meta.source || "—"}`, "");
-  for (const post of posts) {
-    out.push(`## ${post.title || post.section} (${post.from}, ${hhmmss(post.at)})`, "", post.text, "");
+
+  const segments = segmentLines(lines);
+  const span = (seg) => `${hhmm(seg.startAt)}–${hhmm(seg.endAt)}`;
+  const heading = (post) => `${post.title || post.section} (${post.from}, ${hhmmss(post.at)})`;
+  const notes = latestPost(posts, "summary") || latestPost(posts, "overview");
+  if (notes) out.push("## Notes", "", notes.text, "");
+
+  const bySegment = segments.filter((seg) => posts.some((p) => p.segment === seg.id));
+  if (bySegment.length) {
+    out.push("## Segments", "");
+    for (const seg of bySegment) {
+      out.push(`### ${seg.id} · ${span(seg)}`, "");
+      for (const post of posts.filter((p) => p.segment === seg.id)) {
+        if (post.section === "recap") out.push(post.text, "");
+        else out.push(`**${heading(post)}**`, "", post.text, "");
+      }
+    }
   }
+  const rest = posts.filter((p) => p.segment == null && p !== notes && p.section !== "overview");
+  if (rest.length) {
+    out.push("## From agents", "");
+    for (const post of rest) out.push(`### ${heading(post)}`, "", post.text, "");
+  }
+
   out.push("## Transcript", "");
-  for (const line of lines) out.push(`**${hhmmss(line.at)}** ${line.text}`, "");
+  for (const seg of segments) {
+    out.push(`### ${seg.id} · ${span(seg)}`, "");
+    for (const line of seg.lines) out.push(`**${hhmmss(line.at)}** ${line.text}`, "");
+  }
   return out.join("\n");
 }

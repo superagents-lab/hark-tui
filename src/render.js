@@ -47,38 +47,58 @@ function sourceName(source) {
   return { system: "system audio", mic: "microphone", file: "file" }[source] || source || "";
 }
 
+const hm = (ms) => clock(ms).slice(0, 5);
+
 /**
- * Rows for the transcript: finalized lines with their time, then the live draft.
- * A divider marks where a continued recording picks up.
+ * Rows for the transcript: a rule where each segment starts, finalized lines with
+ * their time, then the live draft. The selected segment's rule and times stand out.
+ * `rows.segStart[id]` is the row of segment id's rule, for scrolling to it.
  */
-export function transcriptRows(lines, draft, width, colors, segments = []) {
+export function transcriptRows(lines, draft, width, colors, { runs = [], segments = [], selected = null } = {}) {
   const rows = [];
+  rows.segStart = {};
   const gutter = 9;
   const textW = Math.max(8, width - gutter);
-  const resumes = segments.slice(1).map((seg) => Date.parse(seg.startedAt)).filter(Number.isFinite);
+  const resumes = runs.slice(1).map((run) => Date.parse(run.startedAt)).filter(Number.isFinite);
+  const starts = new Map(segments.map((seg) => [seg.startN, seg]));
+  const sel = selected ? segments.find((seg) => seg.id === selected) : null;
   let next = 0;
   for (const line of lines) {
     let resumedAt = null;
     while (next < resumes.length && Date.parse(line.at) >= resumes[next]) resumedAt = resumes[next++];
-    if (resumedAt != null && rows.length) {
+    const seg = starts.get(line.n);
+    if (seg) {
+      rows.segStart[seg.id] = rows.length;
+      const mine = seg.id === selected;
+      const label = `${mine ? "▶" : "─"}─ ${seg.id} · ${hm(seg.startAt)}${resumedAt != null && rows.length ? " · continued" : ""} `;
+      rows.push((mine ? colors.brandBold : colors.dim)(fit(label + "─".repeat(Math.max(0, width - cells(label))), width)));
+    } else if (resumedAt != null && rows.length) {
       const label = `──── continued ${clock(resumedAt)} `;
       rows.push(colors.dim(fit(label + "─".repeat(Math.max(0, width - cells(label))), width)));
     }
-    const wrapped = wrap(sanitize(line.text), textW);
-    wrapped.forEach((part, i) => {
-      rows.push((i === 0 ? colors.dim(clock(Date.parse(line.at)) + " ") : " ".repeat(gutter)) + part);
+    const inSel = sel && line.n >= sel.startN && line.n <= sel.endN;
+    const time = (text) => (inSel ? colors.brand(text) : colors.dim(text));
+    wrap(sanitize(line.text), textW).forEach((part, i) => {
+      rows.push((i === 0 ? time(clock(Date.parse(line.at)) + " ") : " ".repeat(gutter)) + part);
     });
   }
   if (draft) {
-    const wrapped = wrap(sanitize(draft), textW);
-    wrapped.forEach((part, i) => {
+    wrap(sanitize(draft), textW).forEach((part, i) => {
       rows.push((i === 0 ? colors.dim("   …     ") : " ".repeat(gutter)) + colors.italicDim(part));
     });
   }
   return rows;
 }
 
-const SECTION_TITLES = { summary: "Summary", answer: "Answer", translation: "Translation", note: "Note", "action-items": "Action items" };
+const SECTION_TITLES = {
+  recap: "Notes",
+  overview: "So far",
+  summary: "Summary",
+  answer: "Answer",
+  translation: "Translation",
+  note: "Note",
+  "action-items": "Action items",
+};
 
 /** Just enough Markdown for a terminal: headings, bullets, bold, inline code. */
 export function markdownRows(text, width, colors) {
@@ -115,20 +135,77 @@ export function markdownRows(text, width, colors) {
   return rows;
 }
 
-/** Rows for the agent panel: each post with a header, newest last. */
-export function postRows(posts, pending, width, colors) {
+/**
+ * Rows for the agent panel: the newest overview pinned on top, then one block per
+ * segment that has notes or answers (in the order they arrived), and posts about the
+ * whole meeting on their own. `rows.segStart[id]` is where segment id's block starts.
+ */
+export function postRows(posts, pending, width, colors, { segments = [], selected = null, notesError = "" } = {}) {
   const rows = [];
   rows.lastStart = 0;
-  for (const post of posts) {
-    if (rows.length) rows.push("");
-    rows.lastStart = rows.length;
-    const title = post.title || SECTION_TITLES[post.section] || post.section;
-    rows.push(fit(`${colors.agent(sanitize(title))} ${colors.dim(`· ${sanitize(post.from)} · ${clock(Date.parse(post.at))}`)}`, width));
-    for (const part of markdownRows(post.text, width, colors)) rows.push(part);
+  rows.segStart = {};
+  const byId = new Map(segments.map((seg) => [seg.id, seg]));
+  const gap = () => rows.length && rows.push("");
+  const header = (post) => fit(`${colors.agent(sanitize(post.title || SECTION_TITLES[post.section] || post.section))} ${colors.dim(`· ${sanitize(post.from)} · ${clock(Date.parse(post.at))}`)}`, width);
+  const body = (text, indent = "") => {
+    for (const part of markdownRows(text, width - cells(indent), colors)) rows.push(indent + part);
+  };
+  const waiting = (job) => colors.warn(fit(`⋯ ${job.title}: ${job.via === "clipboard" ? "request copied, paste it into your agent" : `waiting for ${job.agent}`}`, width));
+
+  if (notesError) rows.push(colors.error(fit(`✕ notes: ${sanitize(notesError)}`, width)), "");
+
+  const overview = posts.filter((p) => p.section === "overview").at(-1);
+  if (overview) {
+    rows.push(header(overview));
+    body(overview.text);
   }
+
+  const blocks = [];
+  const segBlocks = new Map();
+  const segBlock = (id) => {
+    if (!segBlocks.has(id)) {
+      const block = { segment: id, posts: [], pending: [] };
+      segBlocks.set(id, block);
+      blocks.push(block);
+    }
+    return segBlocks.get(id);
+  };
+  for (const post of posts) {
+    if (post.section === "overview") continue;
+    if (post.segment != null) segBlock(post.segment).posts.push(post);
+    else blocks.push({ post });
+  }
+  const loose = [];
   for (const job of pending) {
-    if (rows.length) rows.push("");
-    rows.push(colors.warn(fit(`⋯ ${job.title}: ${job.via === "clipboard" ? "prompt copied, paste it into your agent" : `waiting for ${job.agent}`}`, width)));
+    if (job.segment) segBlock(job.segment).pending.push(job);
+    else loose.push(job);
+  }
+
+  for (const block of blocks) {
+    gap();
+    rows.lastStart = rows.length;
+    if (block.post) {
+      rows.push(header(block.post));
+      body(block.post.text);
+      continue;
+    }
+    rows.segStart[block.segment] = rows.length;
+    const seg = byId.get(block.segment);
+    const mine = block.segment === selected;
+    const title = `${mine ? "▶ " : ""}Segment ${block.segment}`;
+    rows.push(fit(`${mine ? colors.brandBold(title) : colors.bold(title)}${seg ? colors.dim(`  ${hm(seg.startAt)}–${hm(seg.endAt)}`) : ""}`, width));
+    for (const post of block.posts) {
+      if (post.section === "recap") body(post.text);
+      else {
+        rows.push(header(post));
+        body(post.text, "  ");
+      }
+    }
+    for (const job of block.pending) rows.push(waiting(job));
+  }
+  for (const job of loose) {
+    gap();
+    rows.push(waiting(job));
   }
   return rows;
 }
@@ -160,14 +237,16 @@ function emptyTranscript(state, colors) {
 }
 
 function emptyAgent(state, colors, width) {
-  const lines = [
-    colors.dim("Nothing from your agent yet."),
-    "",
-    `${colors.brand("s")} summarize   ${colors.brand("t")} translate`,
-    `${colors.brand("a")} ask         ${colors.brand("i")} action items`,
-    "",
-  ];
-  for (const part of wrap("Agents can also post here themselves with `hark post`.", width)) lines.push(colors.dim(part));
+  const k = (key, label) => `${colors.brand(key)} ${colors.dim(label)}`;
+  const lines = [colors.dim("Nothing from your agent yet."), ""];
+  lines.push(k("m", "automatic notes, segment by segment"));
+  lines.push(`${k("a", "ask")}   ${k("t", "translate")}   ${k("s", "summary")}`);
+  lines.push(k("[ ]", "pick a segment to ask about"));
+  lines.push("");
+  const hint = state.notes?.configured === false
+    ? "For automatic notes, set notes.command in hark's config (see `hark notes`)."
+    : "Agents can also post here themselves with `hark post`.";
+  for (const part of wrap(hint, width)) lines.push(colors.dim(part));
   return lines;
 }
 
@@ -187,15 +266,15 @@ function footerKeys(state, width, colors) {
   if (RECORDING.has(state.phase)) {
     const pause = ["space", state.phase === "paused" ? "resume" : "pause"];
     return fitKeys([
-      [pause, ["s", "summary"], ["t", "translate"], ["a", "ask"], ["i", "actions"], ["x", "stop"], ["esc", "recordings"], ["tab", "focus"], ["q", "quit"]],
-      [pause, ["s", "summary"], ["t", "translate"], ["a", "ask"], ["x", "stop"], ["esc", "list"]],
-      [["space"], ["s"], ["t"], ["a"], ["x"], ["esc"]],
+      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["x", "stop"], ["esc", "back"], ["q", "quit"]],
+      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["m", "notes"], ["x", "stop"]],
+      [["space"], ["[ ]"], ["a"], ["t"], ["m"], ["x"], ["esc"]],
     ], width, colors);
   }
   return fitKeys([
-    [["s", "summary"], ["t", "translate"], ["a", "ask"], ["i", "actions"], ["c", "continue recording"], ["e", "rename"], ["d", "delete"], ["esc", "recordings"], ["q", "quit"]],
-    [["s", "summary"], ["a", "ask"], ["c", "continue"], ["d", "delete"], ["esc", "list"]],
-    [["s"], ["a"], ["c"], ["d"], ["esc"]],
+    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["c", "continue recording"], ["e", "rename"], ["d", "delete"], ["esc", "back"], ["q", "quit"]],
+    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["m", "notes"], ["c", "continue"], ["d", "delete"]],
+    [["[ ]"], ["a"], ["t"], ["m"], ["c"], ["d"], ["esc"]],
   ], width, colors);
 }
 
@@ -218,22 +297,36 @@ export function renderScreen(state, width, height, colors = palette(true)) {
   const agentW = wide ? Math.max(34, Math.min(60, Math.round(W * 0.38))) : W;
   const transcriptW = wide ? W - agentW - 3 : W - 2;
 
-  const tRows = transcriptRows(state.lines, state.draft, transcriptW, colors, state.segments || []);
-  const pRows = postRows(state.posts, state.pending, wide ? agentW - 2 : W - 2, colors);
+  const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null };
+  const tRows = transcriptRows(state.lines, state.draft, transcriptW, colors, segView);
+  const notes = state.notes || null;
+  const pRows = postRows(state.posts, state.pending, wide ? agentW - 2 : W - 2, colors, { ...segView, notesError: notes?.state === "error" ? notes.error : "" });
 
   const agentTitle = (w) => {
     const focus = state.focus === "agent";
     const label = focus ? colors.brandBold("Agent") : colors.bold("Agent");
-    const target = state.agentTarget ? colors.dim(`→ ${state.agentTarget}`) : "";
-    return spread(label, target, w);
+    let right = state.agentTarget ? colors.dim(`→ ${state.agentTarget}`) : "";
+    if (notes?.enabled) {
+      if (notes.state === "working") right = colors.warn(`notes ⋯ ${notes.job || ""}`);
+      else if (notes.state === "error") right = colors.error("notes ✕");
+      else right = colors.ok(`notes ● ${notes.from || ""}`);
+    } else if (notes?.configured) right = colors.dim("notes off · m");
+    return spread(label, right, w);
   };
 
+  // A selected segment pins both panes to it until you scroll yourself.
+  const pin = (rowsArr, follow, scroll) => {
+    const at = state.selectedSegment != null && state.pinSegment ? rowsArr.segStart?.[state.selectedSegment] : undefined;
+    return at != null ? [false, Math.max(0, at - 1)] : [follow, scroll];
+  };
+  const [tFollow, tScroll] = pin(tRows, state.follow, state.scroll);
+  const [pFollow, pScroll] = pin(pRows, state.postFollow, state.postScroll);
   let tWin;
   let pWin;
   if (wide) {
     const pBodyH = bodyH - 1;
-    tWin = tRows.length ? windowRows(tRows, bodyH, state.follow, state.scroll) : windowRows(emptyTranscript(state, colors), bodyH, false, 0);
-    pWin = pRows.length ? windowRows(pRows, pBodyH, state.postFollow, state.postScroll, pRows.lastStart) : windowRows(emptyAgent(state, colors, agentW - 2), pBodyH, false, 0);
+    tWin = tRows.length ? windowRows(tRows, bodyH, tFollow, tScroll) : windowRows(emptyTranscript(state, colors), bodyH, false, 0);
+    pWin = pRows.length ? windowRows(pRows, pBodyH, pFollow, pScroll, pRows.lastStart) : windowRows(emptyAgent(state, colors, agentW - 2), pBodyH, false, 0);
     for (let row = 0; row < bodyH; row++) {
       const t = padEnd(" " + (tWin.visible[row] ?? ""), transcriptW + 1);
       const p = row === 0 ? agentTitle(agentW - 1) : pWin.visible[row - 1] ?? "";
@@ -242,8 +335,8 @@ export function renderScreen(state, width, height, colors = palette(true)) {
   } else {
     const agentH = Math.max(4, Math.min(Math.round(bodyH * 0.4), pRows.length ? pRows.length + 1 : 4));
     const tH = bodyH - agentH - 1;
-    tWin = tRows.length ? windowRows(tRows, tH, state.follow, state.scroll) : windowRows(emptyTranscript(state, colors), tH, false, 0);
-    pWin = pRows.length ? windowRows(pRows, agentH - 1, state.postFollow, state.postScroll, pRows.lastStart) : windowRows(emptyAgent(state, colors, W - 2), agentH - 1, false, 0);
+    tWin = tRows.length ? windowRows(tRows, tH, tFollow, tScroll) : windowRows(emptyTranscript(state, colors), tH, false, 0);
+    pWin = pRows.length ? windowRows(pRows, agentH - 1, pFollow, pScroll, pRows.lastStart) : windowRows(emptyAgent(state, colors, W - 2), agentH - 1, false, 0);
     for (let row = 0; row < tH; row++) lines.push(" " + (tWin.visible[row] ?? ""));
     lines.push(colors.border("─".repeat(W)));
     lines.push(" " + agentTitle(W - 2));
@@ -256,7 +349,9 @@ export function renderScreen(state, width, height, colors = palette(true)) {
   if (state.error) footer = colors.error(` ${fit(sanitize(state.error), W - 2)}`);
   else if (state.notice) footer = ` ${colors.ok(fit(state.notice, W - 2))}`;
   else {
-    const scrollHint = !state.follow && state.focus !== "agent" ? colors.warn(" paused scroll · G latest ") : "";
+    const scrollHint = state.selectedSegment != null
+      ? colors.warn(` segment ${state.selectedSegment} · esc back to live `)
+      : !state.follow && state.focus !== "agent" ? colors.warn(" paused scroll · G latest ") : "";
     footer = spread(` ${footerKeys(state, W - cells(scrollHint), colors)}`, scrollHint, W);
   }
   lines.push(footer);
