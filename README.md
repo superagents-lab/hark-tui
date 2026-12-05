@@ -216,8 +216,10 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 hark rex install
 ```
 
-adds **Hark: Transcribe Beside This Pane** (and microphone and new-tab variants) to Rex's command
-palette. Run it from your agent's pane, and hark opens next to it. `hark rex uninstall` removes it.
+adds hark to Rex's command palette: **Hark: Open Beside This Pane** opens your recordings next to
+the focused pane (run it from your agent's pane), **Hark: Record This Mac's Audio Beside This Pane**
+and **Hark: Record Microphone Beside This Pane** start recording right away, and **Hark: Open in
+New Tab** gives hark a tab of its own. `hark rex uninstall` removes it.
 
 ## Accuracy
 

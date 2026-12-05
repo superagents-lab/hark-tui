@@ -5,7 +5,7 @@
 --
 -- Optional setup options:
 --   bin   command list that starts hark
---   keys  { beside = "cmd+shift+h", mic = "...", tab = "..." }
+--   keys  { beside = "cmd+shift+h", record = "...", mic = "...", tab = "..." }
 
 local M = {}
 
@@ -51,31 +51,40 @@ function M.setup(opts)
 
   rex.action{
     name = "hark_beside",
-    title = "Hark: Transcribe Beside This Pane",
-    description = "Start a live transcript of this Mac's audio next to the focused pane (your agent).",
+    title = "Hark: Open Beside This Pane",
+    description = "Open hark's recordings next to the focused pane (your agent): start one, or open an earlier one.",
     category = "Hark",
-    keywords = "hark meeting transcript transcribe live captions agent listen record",
+    keywords = "hark meeting transcript recordings notes agent open list",
+    run = function(ctx) open_beside(ctx, LABEL, argv()) end,
+  }
+
+  rex.action{
+    name = "hark_record",
+    title = "Hark: Record This Mac's Audio Beside This Pane",
+    description = "Open hark next to the focused pane and start a live transcript of this Mac's audio right away.",
+    category = "Hark",
+    keywords = "hark meeting transcript transcribe live captions record start listen",
     run = function(ctx) open_beside(ctx, LABEL, argv("start")) end,
   }
 
   rex.action{
     name = "hark_mic",
-    title = "Hark: Transcribe Microphone Beside This Pane",
-    description = "Start a live transcript of the microphone (an in-room conversation) next to the focused pane.",
+    title = "Hark: Record Microphone Beside This Pane",
+    description = "Open hark next to the focused pane and start a live transcript of the microphone (an in-room conversation).",
     category = "Hark",
-    keywords = "hark meeting transcript microphone mic in person room",
+    keywords = "hark meeting transcript microphone mic in person room record",
     run = function(ctx) open_beside(ctx, LABEL .. " · mic", argv("start", "--mic")) end,
   }
 
   rex.action{
     name = "hark_tab",
-    title = "Hark: Transcribe in New Tab",
-    description = "Start a live transcript of this Mac's audio in its own tab.",
+    title = "Hark: Open in New Tab",
+    description = "Open hark's recordings in a tab of its own.",
     category = "Hark",
-    keywords = "hark meeting transcript tab",
+    keywords = "hark meeting transcript recordings tab",
     run = function(ctx)
       local_only(ctx)
-      local layout = { block = { flavor = SHELL, label = LABEL, options = { command = argv("start") } } }
+      local layout = { block = { flavor = SHELL, label = LABEL, options = { command = argv() } } }
       local _, err = rex.session.new_window{ window_label = LABEL, layout = layout, focus = true }
       if err ~= nil then error("hark: couldn't open a tab: " .. tostring(err), 0) end
     end,
