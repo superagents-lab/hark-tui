@@ -1,14 +1,12 @@
-// Hands work to the person's own agent. hark never calls a model itself.
+// Hands work to the agent the person is already talking to. hark never calls a model
+// and never starts an agent of its own: the request goes where the person works.
 //
-// Three ways to deliver, tried in this order:
-//   1. command   config.agent.command (e.g. "claude -p"): run it with the prompt as its
-//                last argument and the transcript on stdin; post what it prints.
-//   2. rex       inside Rex: type the prompt into the agent's pane next to hark; the
-//                agent reads the transcript and posts back with `hark post`.
-//   3. clipboard copy the prompt, for pasting into any agent.
-import { spawn, spawnSync } from "node:child_process";
+//   rex        inside Rex: type the request into the agent's pane next to hark; the
+//              agent reads the transcript and posts back with `hark post`.
+//   clipboard  anywhere else: copy the request, for pasting into any agent.
+import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { formatTranscriptText, languageName } from "./store.js";
+import { languageName } from "./store.js";
 
 const shellQuote = (value) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${String(value).replace(/'/g, `'\\''`)}'`);
 
@@ -57,22 +55,14 @@ function taskSentence(task, { question, translateTo, translateMinutes }) {
  * The one-line prompt typed into an agent's pane. It tells the agent where the
  * transcript is and how to post the result back, instead of pasting the transcript.
  */
-export function buildPanePrompt(task, { sessionId, cmd = "hark", question = "", replyLanguage, translateTo, translateMinutes = 5 }) {
+export function buildPanePrompt(task, { sessionId, cmd = "hark", question = "", sinceArg = null, replyLanguage, translateTo, translateMinutes = 5 }) {
   const { section } = TASKS[task];
-  const since = task === "translate" ? ` --since ${translateMinutes}m` : "";
+  // A finished recording's last minutes are pinned to a time; a live one's are relative.
+  const since = task === "translate" ? ` --since ${sinceArg || `${translateMinutes}m`}` : "";
   return [
     `[hark] ${taskSentence(task, { question, translateTo, translateMinutes })}`,
-    `Read the live transcript with \`${cmd} transcript --session ${sessionId}${since}\` (on-device speech recognition, so expect some misheard words).`,
+    `Read the transcript with \`${cmd} transcript --session ${sessionId}${since}\` (on-device speech recognition, so expect some misheard words).`,
     `Reply in ${replyLanguage}, in Markdown, and post the result back to hark by piping it to \`${cmd} post --session ${sessionId} --section ${section} --from <your name>\`.`,
-  ].join(" ");
-}
-
-/** The prompt for a headless agent command, which gets the transcript on stdin. */
-export function buildCommandPrompt(task, { question = "", replyLanguage, translateTo, translateMinutes = 5 }) {
-  return [
-    taskSentence(task, { question, translateTo, translateMinutes }),
-    "The meeting transcript is on stdin (on-device speech recognition, so expect some misheard words).",
-    `Reply in ${replyLanguage}, in Markdown. Print only the result.`,
   ].join(" ");
 }
 
@@ -132,48 +122,9 @@ export function sendToPane(id, text, { submit = true } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Clipboard & command
+// Clipboard
 
 export function copyToClipboard(text) {
   const result = spawnSync("pbcopy", [], { input: text, timeout: 5000 });
   return result.status === 0;
-}
-
-function splitCommand(command) {
-  const out = [];
-  for (const m of String(command).matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]);
-  return out;
-}
-
-/**
- * Run the configured agent command: prompt as last argument, transcript on stdin.
- * Resolves with its stdout. Rejects with its stderr if it fails.
- */
-export function runAgentCommand(command, prompt, lines, { env = process.env, timeoutMs = 300_000 } = {}) {
-  const [bin, ...args] = splitCommand(command);
-  if (!bin) return Promise.reject(new Error("config agent.command is empty"));
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, [...args, prompt], { env, stdio: ["pipe", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err = (err + d).slice(-2000)));
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(new Error(`Could not run ${bin}: ${e.message}`));
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0 && out.trim()) resolve(out.trim());
-      else reject(new Error(err.trim() || `${bin} exited with code ${code}`));
-    });
-    child.stdin.on("error", () => {});
-    child.stdin.end(formatTranscriptText(lines) + "\n");
-  });
-}
-
-export function agentName(command) {
-  const [bin] = splitCommand(command);
-  return (bin || "agent").split("/").pop();
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,15 +8,21 @@ import {
   clearCurrent,
   createSession,
   currentSession,
+  deleteSession,
   formatTranscriptText,
   languageName,
   listSessions,
   parseSince,
+  openSession,
   readDraft,
+  readMeta,
   readPosts,
   readTranscript,
+  recordedMs,
+  renameSession,
   renderMarkdown,
   resolveSession,
+  segmentsOf,
   setCurrent,
 } from "../src/store.js";
 
@@ -107,4 +113,59 @@ test("languageName maps locales to names agents understand", () => {
   assert.equal(languageName("zh-Hant-TW"), "Traditional Chinese");
   assert.equal(languageName("en-US"), "English");
   assert.equal(languageName("ja-JP"), "Japanese");
+});
+
+test("continuing a session adds a recording run and keeps numbering lines", () => {
+  const env = freshEnv();
+  const first = createSession({ locale: "en-US", source: "system" }, env);
+  first.markStarted(Date.parse("2026-12-05T10:00:00Z"));
+  first.appendFinal({ text: "Part one.", startMs: 0, endMs: 900 });
+  const meta1 = first.finish();
+  assert.equal(segmentsOf(meta1).length, 1);
+
+  const again = openSession(first.id, env);
+  again.markStarted(Date.parse("2026-12-05T11:00:00Z"));
+  assert.equal(readMeta(first.id, env).endedAt, null);
+  const line = again.appendFinal({ text: "Part two.", startMs: 2000, endMs: 2500 });
+  assert.equal(line.n, 2);
+  assert.equal(line.at, "2026-12-05T11:00:02.000Z");
+  const meta2 = again.finish();
+  assert.equal(segmentsOf(meta2).length, 2);
+  assert.ok(segmentsOf(meta2).every((s) => s.endedAt));
+  assert.equal(meta2.startedAt, "2026-12-05T10:00:00.000Z");
+  assert.throws(() => openSession("missing", env), /No hark session/);
+});
+
+test("recordedMs sums runs; old metas without segments count as one", () => {
+  const meta = { segments: [
+    { startedAt: "2026-12-05T10:00:00Z", endedAt: "2026-12-05T10:10:00Z" },
+    { startedAt: "2026-12-05T11:00:00Z", endedAt: null },
+  ] };
+  assert.equal(recordedMs(meta, Date.parse("2026-12-05T11:05:00Z")), 15 * 60_000);
+  assert.equal(recordedMs({ startedAt: "2026-12-05T10:00:00Z", endedAt: "2026-12-05T10:30:00Z" }), 30 * 60_000);
+  assert.equal(recordedMs({}), 0);
+});
+
+test("rename, list details, and delete to the trash", () => {
+  const env = freshEnv();
+  const writer = createSession({ locale: "en-US", source: "system" }, env);
+  writer.markStarted(Date.now());
+  writer.appendFinal({ text: "First words.", startMs: 0, endMs: 500 });
+  appendPost(writer.id, { from: "claude", text: "x" }, env);
+  writer.finish();
+  renameSession(writer.id, "  Weekly sync ", env);
+  const [listed] = listSessions(env);
+  assert.equal(listed.title, "Weekly sync");
+  assert.equal(listed.preview, "First words.");
+  assert.equal(listed.posts, 1);
+  assert.equal(listed.recording, false);
+
+  setCurrent(writer.id, env);
+  assert.throws(() => deleteSession(writer.id, env), /is recording/);
+  clearCurrent(writer.id, env);
+  const dest = deleteSession(writer.id, env);
+  assert.ok(existsSync(join(dest, "transcript.jsonl")));
+  assert.equal(listSessions(env).length, 0);
+  assert.throws(() => deleteSession(writer.id, env), /No hark session/);
+  assert.throws(() => renameSession("nope", "x", env), /No hark session/);
 });

@@ -1,5 +1,5 @@
 // Pure renderer: state in, screen lines out. No I/O, so tests can render any size.
-import { cells, clip, clock, duration, fit, padEnd, palette, sanitize, spread, wrap } from "./text.js";
+import { cells, clip, clock, duration, fit, padEnd, palette, sanitize, spread, strip, wrap } from "./text.js";
 
 const LEVELS = "▁▂▃▄▅▆▇█";
 
@@ -15,12 +15,19 @@ export function levelMeter(db, width = 6) {
   return out;
 }
 
+/** Recorded time: earlier runs of the session plus the one in progress. */
+function elapsed(state) {
+  return (state.priorMs || 0) + Math.max(0, state.now - (state.startedAt || state.now));
+}
+
 export function statusBadge(state, colors) {
   switch (state.phase) {
     case "listening":
-      return colors.live(`● REC ${duration(Math.max(0, state.now - (state.startedAt || state.now)))}`);
+      return colors.live(`● REC ${duration(elapsed(state))}`);
     case "paused":
-      return colors.warn(`❚❚ PAUSED ${duration(Math.max(0, state.now - (state.startedAt || state.now)))}`);
+      return colors.warn(`❚❚ PAUSED ${duration(elapsed(state))}`);
+    case "ended":
+      return colors.dim(`■ ${duration(state.durationMs || 0)}`);
     case "downloading":
       return colors.warn(`↓ downloading speech model ${state.downloadPercent ?? 0}%`);
     case "starting":
@@ -40,12 +47,23 @@ function sourceName(source) {
   return { system: "system audio", mic: "microphone", file: "file" }[source] || source || "";
 }
 
-/** Rows for the transcript: finalized lines with their time, then the live draft. */
-export function transcriptRows(lines, draft, width, colors) {
+/**
+ * Rows for the transcript: finalized lines with their time, then the live draft.
+ * A divider marks where a continued recording picks up.
+ */
+export function transcriptRows(lines, draft, width, colors, segments = []) {
   const rows = [];
   const gutter = 9;
   const textW = Math.max(8, width - gutter);
+  const resumes = segments.slice(1).map((seg) => Date.parse(seg.startedAt)).filter(Number.isFinite);
+  let next = 0;
   for (const line of lines) {
+    let resumedAt = null;
+    while (next < resumes.length && Date.parse(line.at) >= resumes[next]) resumedAt = resumes[next++];
+    if (resumedAt != null && rows.length) {
+      const label = `──── continued ${clock(resumedAt)} `;
+      rows.push(colors.dim(fit(label + "─".repeat(Math.max(0, width - cells(label))), width)));
+    }
     const wrapped = wrap(sanitize(line.text), textW);
     wrapped.forEach((part, i) => {
       rows.push((i === 0 ? colors.dim(clock(Date.parse(line.at)) + " ") : " ".repeat(gutter)) + part);
@@ -134,6 +152,8 @@ function emptyTranscript(state, colors) {
       return [colors.dim("Paused. Press space to resume.")];
     case "error":
       return [];
+    case "ended":
+      return [colors.dim("Nothing was transcribed in this session."), colors.dim("Press c to record more into it.")];
     default:
       return [colors.dim("Preparing speech recognition…")];
   }
@@ -151,33 +171,45 @@ function emptyAgent(state, colors, width) {
   return lines;
 }
 
+/** The first set of keys that fits; later sets are shorter. */
+function fitKeys(sets, width, colors) {
+  const k = ([key, label]) => (label ? `${colors.brand(key)} ${colors.dim(label)}` : colors.brand(key));
+  for (const set of sets) {
+    const line = set.map(k).join("  ");
+    if (cells(line) <= width - 2) return line;
+  }
+  return sets.at(-1).map(([key]) => colors.brand(key)).join(" ");
+}
+
+const RECORDING = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
+
 function footerKeys(state, width, colors) {
-  const k = (key, label) => `${colors.brand(key)} ${colors.dim(label)}`;
-  const full = [
-    k("space", state.phase === "paused" ? "resume" : "pause"),
-    k("s", "summary"),
-    k("t", "translate"),
-    k("a", "ask"),
-    k("i", "actions"),
-    k("tab", "focus"),
-    k("↑↓", "scroll"),
-    k("q", "stop"),
-  ];
-  const line = full.join("  ");
-  if (cells(line) <= width - 2) return line;
-  const mid = [full[0], k("s", "summary"), k("t", "translate"), k("a", "ask"), k("q", "stop")].join("  ");
-  if (cells(mid) <= width - 2) return mid;
-  return [k("space", ""), k("s", ""), k("t", ""), k("a", ""), k("q", "")].join(" ").replace(/ +/g, " ");
+  if (RECORDING.has(state.phase)) {
+    const pause = ["space", state.phase === "paused" ? "resume" : "pause"];
+    return fitKeys([
+      [pause, ["s", "summary"], ["t", "translate"], ["a", "ask"], ["i", "actions"], ["x", "stop"], ["esc", "recordings"], ["tab", "focus"], ["q", "quit"]],
+      [pause, ["s", "summary"], ["t", "translate"], ["a", "ask"], ["x", "stop"], ["esc", "list"]],
+      [["space"], ["s"], ["t"], ["a"], ["x"], ["esc"]],
+    ], width, colors);
+  }
+  return fitKeys([
+    [["s", "summary"], ["t", "translate"], ["a", "ask"], ["i", "actions"], ["c", "continue recording"], ["e", "rename"], ["d", "delete"], ["esc", "recordings"], ["q", "quit"]],
+    [["s", "summary"], ["a", "ask"], ["c", "continue"], ["d", "delete"], ["esc", "list"]],
+    [["s"], ["a"], ["c"], ["d"], ["esc"]],
+  ], width, colors);
 }
 
 export function renderScreen(state, width, height, colors = palette(true)) {
+  if (state.view === "library") return renderLibrary(state, width, height, colors);
   const W = Math.max(20, width);
   const H = Math.max(8, height);
   const lines = [];
 
   // Header
   const left = ` ${colors.brandBold("hark")}  ${statusBadge(state, colors)}${colors.dim(`  ${state.locale || ""} · ${sourceName(state.source)}`)}`;
-  const right = `${state.phase === "listening" ? colors.ok(levelMeter(state.levelDb)) : ""} ${colors.dim(state.sessionId || "")} `;
+  const name = state.title ? sanitize(state.title) : state.sessionId || "";
+  const elsewhere = state.otherRecording ? `${colors.live("●")} ${colors.dim(`recording ${state.otherRecording}  `)}` : "";
+  const right = `${state.phase === "listening" ? colors.ok(levelMeter(state.levelDb)) : ""} ${elsewhere}${colors.dim(fit(name, Math.max(10, Math.floor(W / 3))))} `;
   lines.push(spread(left, right, W));
   lines.push(colors.border("─".repeat(W)));
 
@@ -186,7 +218,7 @@ export function renderScreen(state, width, height, colors = palette(true)) {
   const agentW = wide ? Math.max(34, Math.min(60, Math.round(W * 0.38))) : W;
   const transcriptW = wide ? W - agentW - 3 : W - 2;
 
-  const tRows = transcriptRows(state.lines, state.draft, transcriptW, colors);
+  const tRows = transcriptRows(state.lines, state.draft, transcriptW, colors, state.segments || []);
   const pRows = postRows(state.posts, state.pending, wide ? agentW - 2 : W - 2, colors);
 
   const agentTitle = (w) => {
@@ -270,4 +302,66 @@ export function renderModal(base, modal, W, H, colors) {
   body.forEach((line, i) => put(top + 1 + i, `${b("│")} ${padEnd(line, inner)} ${b("│")}`));
   put(top + 1 + body.length, b("╰" + "─".repeat(boxW - 2) + "╯"));
   return out;
+}
+
+function shortDate(iso) {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "—";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** One row per session: when, how long, how much, and its title or first words. */
+export function libraryRows(sessions, width, colors, selected = -1) {
+  return sessions.map((s, i) => {
+    const mark = s.recording ? colors.live("●") : " ";
+    const when = shortDate(s.startedAt || s.createdAt);
+    const len = duration(s.durationMs || 0).padStart(7);
+    const count = `${String(s.lines).padStart(4)} lines`;
+    const posts = s.posts ? colors.agent(` ✦${s.posts}`) : "   ";
+    const head = `${mark} ${when}  ${len}  ${count}${posts}  `;
+    const text = s.title ? sanitize(s.title) : sanitize(s.preview || "(empty)");
+    // The selected row is drawn plain on the highlight, so its colors don't fight it.
+    if (i === selected) return colors.selected(padEnd(fit(strip(head) + text, width), width));
+    return padEnd(fit(head + (s.title ? colors.bold(text) : colors.dim(text)), width), width);
+  });
+}
+
+export function renderLibrary(state, width, height, colors = palette(true)) {
+  const W = Math.max(20, width);
+  const H = Math.max(8, height);
+  const lib = state.library || { sessions: [], selected: 0 };
+  const lines = [];
+  const rec = state.recording;
+  const right = rec ? `${colors.live(`● REC ${duration(rec.elapsedMs || 0)}`)} ${colors.dim(rec.id)} ` : "";
+  lines.push(spread(` ${colors.brandBold("hark")}  ${colors.bold("Recordings")}${colors.dim(`  ${lib.sessions.length}`)}`, right, W));
+  lines.push(colors.border("─".repeat(W)));
+
+  const bodyH = H - 4;
+  let body;
+  if (!lib.sessions.length) {
+    body = ["", ` ${colors.dim("No recordings yet.")}`, ` ${colors.dim("Press")} ${colors.brand("n")} ${colors.dim("to transcribe this Mac's audio, or start with")} ${colors.brand("hark start")}${colors.dim(".")}`];
+  } else {
+    const rows = libraryRows(lib.sessions, W - 2, colors, lib.selected);
+    const top = Math.max(0, Math.min(lib.selected - Math.floor(bodyH / 2), rows.length - bodyH));
+    body = rows.slice(top, top + bodyH).map((r) => " " + r);
+  }
+  for (let i = 0; i < bodyH; i++) lines.push(body[i] ?? "");
+
+  lines.push(colors.border("─".repeat(W)));
+  let footer;
+  if (state.error) footer = colors.error(` ${fit(sanitize(state.error), W - 2)}`);
+  else if (state.notice) footer = ` ${colors.ok(fit(state.notice, W - 2))}`;
+  else {
+    const open = rec ? [["n", "new"], ["enter", "open"]] : [["n", "new recording"], ["enter", "open"]];
+    footer = " " + fitKeys([
+      [...open, ["c", "continue"], ["e", "rename"], ["d", "delete"], ["↑↓", "select"], ["q", "quit"]],
+      [["n", "new"], ["enter", "open"], ["c", "continue"], ["d", "delete"], ["q", "quit"]],
+      [["n"], ["enter"], ["c"], ["d"], ["q"]],
+    ], W - 1, colors);
+  }
+  lines.push(footer);
+  let out = lines.slice(0, H).map((line) => clip(line, W));
+  if (state.modal) out = renderModal(out, state.modal, W, H, colors);
+  return { lines: out, transcriptMax: 0, transcriptTop: 0, postsMax: 0, postsTop: 0 };
 }

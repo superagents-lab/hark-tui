@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-import { agentName, buildCommandPrompt, buildPanePrompt, harkCommand, languages, runAgentCommand } from "../src/agent.js";
+import { buildPanePrompt, harkCommand, languages } from "../src/agent.js";
 
 const lang = { replyLanguage: "Simplified Chinese", translateTo: "Simplified Chinese", translateMinutes: 5 };
 
@@ -26,11 +23,9 @@ test("translate asks for the recent window; ask carries the question", () => {
   assert.match(ask, /--section answer/);
 });
 
-test("command prompts say the transcript is on stdin", () => {
-  const prompt = buildCommandPrompt("actions", lang);
-  assert.match(prompt, /action items/);
-  assert.match(prompt, /on stdin/);
-  assert.match(prompt, /Print only the result/);
+test("a finished session's translation is pinned to a time", () => {
+  const tr = buildPanePrompt("translate", { sessionId: "s", cmd: "hark", sinceArg: "2026-12-05T10:25:00.000Z", ...lang });
+  assert.match(tr, /transcript --session s --since 2026-12-05T10:25:00.000Z/);
 });
 
 test("harkCommand carries a custom HARK_HOME", () => {
@@ -43,20 +38,4 @@ test("languages default from config, else the system locale", () => {
   const fallback = languages({}, "en-US");
   assert.ok(fallback.replyLanguage.length > 0);
   assert.equal(fallback.translateMinutes, 5);
-});
-
-test("runAgentCommand passes the prompt as last argument and the transcript on stdin", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "hark-agent-"));
-  const script = join(dir, "fake-agent");
-  writeFileSync(script, '#!/bin/sh\nprintf "prompt=%s\\n" "$1"\nprintf "lines=%s\\n" "$(wc -l | tr -d " ")"\n');
-  chmodSync(script, 0o755);
-  const lines = [
-    { n: 1, at: "2026-12-05T10:00:00Z", text: "one" },
-    { n: 2, at: "2026-12-05T10:00:05Z", text: "two" },
-  ];
-  const out = await runAgentCommand(`"${script}"`, "Summarize.", lines);
-  assert.match(out, /prompt=Summarize\./);
-  assert.match(out, /lines=2/);
-  assert.equal(agentName(`"${script}" --flag`), "fake-agent");
-  await assert.rejects(runAgentCommand("false", "x", lines), /exited with code 1/);
 });

@@ -3,8 +3,11 @@
 //   ~/.hark/
 //     config.json                 optional settings
 //     current.json                { sessionId, pid } while a session is recording
+//     hark.sock                   control socket of the open hark TUI (see control.js)
+//     trash/<id>/                 deleted sessions, kept until you empty the folder
 //     sessions/<id>/
-//       meta.json                 { id, title, locale, source, startedAt, endedAt }
+//       meta.json                 { id, title, locale, source, startedAt, endedAt,
+//                                   segments: [{ startedAt, endedAt }] }  one per recording run
 //       transcript.jsonl          finalized lines: { n, at, startMs, endMs, text }
 //       draft.json                the words still being recognized (overwritten)
 //       posts.jsonl               agent results: { n, at, from, section, title, text }
@@ -66,7 +69,7 @@ export const DEFAULT_CONFIG = {
   replyLanguage: "",
   translateTo: "",
   translateMinutes: 5,
-  agent: { command: "", block: "", submit: true },
+  agent: { block: "", submit: true },
 };
 
 export function configPath(env = process.env) {
@@ -111,6 +114,12 @@ export function sessionDir(id, env = process.env) {
   return join(sessionsDir(env), id);
 }
 
+/** Reopen a finished session to record more into it. */
+export function openSession(id, env = process.env) {
+  if (!existsSync(join(sessionDir(id, env), "meta.json"))) throw new Error(`No hark session "${id}". Run \`hark sessions\` to list them.`);
+  return new SessionWriter(id, env);
+}
+
 export function createSession({ title = "", locale, source }, env = process.env) {
   const id = newSessionId(new Date(), env);
   const dir = sessionDir(id, env);
@@ -140,11 +149,15 @@ export class SessionWriter {
     return next;
   }
 
-  /** The audio clock started (epoch ms). Line times are this plus the line's offset. */
+  /**
+   * The audio clock started (epoch ms): a new recording run begins. Line times are
+   * this plus the line's offset.
+   */
   markStarted(startedAt) {
     this.audioStartedAt = startedAt;
     const meta = this.meta();
-    if (!meta.startedAt) this.updateMeta({ startedAt: new Date(startedAt).toISOString() });
+    const iso = new Date(startedAt).toISOString();
+    this.updateMeta({ startedAt: meta.startedAt || iso, endedAt: null, segments: [...segmentsOf(meta), { startedAt: iso, endedAt: null }] });
   }
 
   appendFinal({ text, startMs, endMs }) {
@@ -173,10 +186,27 @@ export class SessionWriter {
 
   finish() {
     this.writeDraft(null);
-    const meta = this.updateMeta({ endedAt: new Date().toISOString() });
+    const now = new Date().toISOString();
+    const segments = segmentsOf(this.meta()).map((seg) => (seg.endedAt ? seg : { ...seg, endedAt: now }));
+    const meta = this.updateMeta({ endedAt: now, segments });
     writeFileSync(join(this.dir, "transcript.md"), renderMarkdown(meta, readTranscript(this.id, {}, this.env), readPosts(this.id, this.env)));
     return meta;
   }
+}
+
+/** Recording runs; sessions from before segments existed count as one. */
+export function segmentsOf(meta) {
+  if (Array.isArray(meta.segments)) return meta.segments;
+  return meta.startedAt ? [{ startedAt: meta.startedAt, endedAt: meta.endedAt || null }] : [];
+}
+
+/** Time actually recorded, across runs. An open run counts up to `now`. */
+export function recordedMs(meta, now = Date.now()) {
+  return segmentsOf(meta).reduce((sum, seg) => {
+    const start = Date.parse(seg.startedAt);
+    const end = seg.endedAt ? Date.parse(seg.endedAt) : now;
+    return sum + (Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : 0);
+  }, 0);
 }
 
 export function setCurrent(id, env = process.env) {
@@ -210,6 +240,7 @@ export function currentSession(env = process.env) {
 export function listSessions(env = process.env) {
   const dir = sessionsDir(env);
   if (!existsSync(dir)) return [];
+  const recording = currentSession(env);
   return readdirSync(dir)
     .filter((name) => existsSync(join(dir, name, "meta.json")))
     .sort()
@@ -217,8 +248,38 @@ export function listSessions(env = process.env) {
     .map((id) => {
       const meta = readJson(join(dir, id, "meta.json"), {});
       const lines = readJsonl(join(dir, id, "transcript.jsonl"));
-      return { ...meta, id, lines: lines.length, lastAt: lines.at(-1)?.at || null };
+      const posts = readJsonl(join(dir, id, "posts.jsonl"));
+      return {
+        ...meta,
+        id,
+        lines: lines.length,
+        posts: posts.length,
+        durationMs: recordedMs(meta),
+        preview: lines[0]?.text || "",
+        lastAt: lines.at(-1)?.at || null,
+        recording: id === recording,
+      };
     });
+}
+
+export function renameSession(id, title, env = process.env) {
+  const file = join(sessionDir(id, env), "meta.json");
+  if (!id || !existsSync(file)) throw new Error(`No hark session "${id}". Run \`hark sessions\` to list them.`);
+  const meta = { ...readJson(file, {}), title: String(title || "").trim() };
+  writeJsonAtomic(file, meta);
+  return meta;
+}
+
+/** Move a session to HARK_HOME/trash. Refuses the one being recorded. */
+export function deleteSession(id, env = process.env) {
+  if (!id || !existsSync(join(sessionDir(id, env), "meta.json"))) throw new Error(`No hark session "${id}". Run \`hark sessions\` to list them.`);
+  if (currentSession(env) === id) throw new Error(`Session ${id} is recording. Stop it first (\`hark stop\`).`);
+  const trash = join(harkHome(env), "trash");
+  mkdirSync(trash, { recursive: true });
+  let dest = join(trash, id);
+  for (let i = 2; existsSync(dest); i++) dest = join(trash, `${id}-${i}`);
+  renameSync(sessionDir(id, env), dest);
+  return dest;
 }
 
 /** Resolve `--session`: an explicit id, else the one recording now, else the newest. */

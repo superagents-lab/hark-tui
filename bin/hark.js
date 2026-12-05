@@ -5,12 +5,14 @@ import { release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findCaptureBinary, platformProblem } from "../src/capture.js";
+import { sendControl } from "../src/control.js";
 import { installRex, uninstallRex } from "../src/install.js";
 import {
   SECTIONS,
   appendPost,
   configPath,
   currentSession,
+  deleteSession,
   formatTranscriptText,
   harkHome,
   listSessions,
@@ -20,10 +22,14 @@ import {
   readMeta,
   readPosts,
   readTranscript,
+  recordedMs,
+  renameSession,
+  renderMarkdown,
   resolveSession,
   sessionDir,
   systemLocale,
 } from "../src/store.js";
+import { duration } from "../src/text.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(__dirname, "..");
@@ -36,28 +42,40 @@ function printHelp() {
 Transcription runs on this Mac (Apple's on-device speech recognition). Summaries,
 answers and translations come from your own terminal agent, not from hark.
 
-Usage:
-  hark [options]                     Start a session and open the TUI
-  hark transcript [options]          Print a session's transcript (for agents)
-  hark post [options] [text]         Post a result to the session's Agent panel (text or stdin)
-  hark status [--json]               Is a session recording? Which one, where are its files
-  hark sessions [--json]             List sessions
+Open hark (needs a terminal):
+  hark                               Your recordings: open, continue, rename, delete
+  hark start [options]               Start recording right away
+  hark start --continue <id>         Record more into an earlier session
+
+Everything you can do in hark, an agent can do from the command line:
+  hark status [--json]               Is hark open, is it recording, which session
+  hark sessions [--json]             List recordings
+  hark show [<id>] [--json]          A session's details, agent posts and transcript
+  hark transcript [options]          Print a transcript (optionally only recent lines)
+  hark post [options] [text]         Post a result to a session's Agent panel (text or stdin)
+  hark record [options]              Have the open hark start recording
+  hark continue <id>                 Have the open hark record more into <id>
+  hark pause | resume | stop         Control the recording in the open hark
+  hark rename <id> <title>           Rename a session ("" clears the title)
+  hark delete <id>                   Move a session to the trash (${join(harkHome(), "trash")})
+
+Setup:
   hark locales                       Languages speech recognition supports here
   hark doctor                        Check macOS, the capture helper, and the speech model
   hark rex install | uninstall       Add or remove hark actions in Rex's command palette
 
-Start options:
-  --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: config, else system)
+Recording options (start, record):
+  --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: config, else last used)
   --mic               Listen to the microphone instead of this Mac's audio
-  --file <path>       Transcribe an audio file instead (add --realtime to play it at speed)
+  --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
   --title <text>      Session title
-  --theme dark|light
+  --theme dark|light  (start only)
 
 Transcript options:
   --session <id>      Default: the session recording now, else the newest
   --since <when>      all (default), 90s, 10m, 1h, or an ISO time
   --json              One JSON object per line
-  --follow            Keep printing new lines until the session ends
+  --follow            Keep printing new lines until the recording stops
   --draft             Also print the words still being recognized
 
 Post options:
@@ -66,8 +84,9 @@ Post options:
   --from <name>       Who is posting, e.g. claude (default: agent)
   --title <text>      Heading shown above the post
 
-TUI keys: space pause · s summary · t translate · a ask · i action items ·
-p choose agent pane (Rex) · tab focus · ↑↓/j/k scroll · G latest · q stop
+Keys in hark: n new · enter open · c continue · e rename · d delete · esc back ·
+space pause · x stop · s summary · t translate · a ask · i action items ·
+p choose agent pane (Rex) · tab focus · ↑↓/j/k scroll · q quit
 
 Files live in ${harkHome()} (set HARK_HOME to move them). Settings: ${configPath()}`);
 }
@@ -158,10 +177,18 @@ async function cmdPost(args) {
   else console.log(`Posted ${section} #${post.n} to hark session ${id}.`);
 }
 
-function cmdStatus(args) {
+async function cmdStatus(args) {
   const id = currentSession();
   const latest = listSessions()[0];
+  let open = null;
+  try {
+    open = await sendControl({ cmd: "status" }, process.env, 2000);
+  } catch {
+    open = null;
+  }
   const info = {
+    open: Boolean(open?.ok),
+    phase: open?.recording?.phase ?? null,
     recording: Boolean(id),
     session: id || latest?.id || null,
     dir: id || latest ? sessionDir(id || latest.id) : null,
@@ -172,9 +199,10 @@ function cmdStatus(args) {
     console.log(JSON.stringify(info));
     return;
   }
-  if (id) console.log(`Session ${id} is open in hark: ${info.lines} lines so far.\nFiles: ${info.dir}`);
+  if (id) console.log(`Recording ${id}${info.phase === "paused" ? " (paused)" : ""}: ${info.lines} lines so far.\nFiles: ${info.dir}`);
   else if (latest) console.log(`Not recording. Newest session: ${latest.id} (${latest.lines} lines).\nFiles: ${info.dir}`);
-  else console.log("Not recording, and no sessions yet. Start one with `hark`.");
+  else console.log("Not recording, and no sessions yet.");
+  console.log(info.open ? "hark is open: `hark record`, `hark pause`, `hark stop` control it." : "hark isn't open. Start it in a terminal pane with `hark` or `hark start`.");
 }
 
 function cmdSessions(args) {
@@ -189,8 +217,68 @@ function cmdSessions(args) {
     return;
   }
   for (const s of sessions) {
-    const mark = s.id === current ? " (recording)" : "";
-    console.log(`${s.id}${mark}  ${String(s.lines).padStart(5)} lines  ${s.locale || ""}${s.title ? `  ${s.title}` : ""}`);
+    const mark = s.id === current ? "●" : " ";
+    const label = s.title || (s.preview ? `“${s.preview.slice(0, 60)}”` : "");
+    console.log(`${mark} ${s.id.padEnd(17)} ${duration(s.durationMs).padStart(7)} ${String(s.lines).padStart(5)} lines ${String(s.posts).padStart(3)} posts  ${(s.locale || "").padEnd(6)}  ${label}`);
+  }
+}
+
+function cmdShow(args) {
+  const id = resolveSession(args._[1] || args.session);
+  const meta = readMeta(id);
+  const lines = readTranscript(id);
+  const posts = readPosts(id);
+  if (args.json) {
+    console.log(JSON.stringify({ ...meta, recording: currentSession() === id, durationMs: recordedMs(meta), dir: sessionDir(id), posts, lines }));
+    return;
+  }
+  process.stdout.write(renderMarkdown(meta, lines, posts) + "\n");
+}
+
+function cmdRename(args) {
+  const id = args._[1];
+  if (!id || args._.length < 3) fail('usage: hark rename <id> <title>   (use "" to clear it)');
+  const meta = renameSession(id, args._.slice(2).join(" "));
+  console.log(meta.title ? `Renamed ${id} to "${meta.title}".` : `Cleared the title of ${id}.`);
+}
+
+function cmdDelete(args) {
+  const id = args._[1];
+  if (!id) fail("usage: hark delete <id>   (see `hark sessions`)");
+  const dest = deleteSession(id);
+  console.log(`Moved ${id} to ${dest}.`);
+}
+
+/** Commands that act on the recording in the open hark, over its control socket. */
+async function cmdControl(request, args) {
+  let reply;
+  try {
+    reply = await sendControl(request, process.env, request.cmd === "stop" ? 15_000 : 5000);
+  } catch (err) {
+    const hint = err.code === "not_running" && process.env.REX_BLOCK
+      ? ` In Rex you can open it beside you: rex split -- ${request.cmd === "record" ? "hark start" : "hark"}`
+      : "";
+    fail(err.message + hint);
+  }
+  if (args.json) console.log(JSON.stringify(reply));
+  if (!reply.ok) fail(reply.error);
+  if (args.json) return;
+  const id = reply.session;
+  switch (request.cmd) {
+    case "record":
+      console.log(reply.continued ? `Continuing ${id} in hark.` : `Recording ${id} in hark.`);
+      break;
+    case "pause":
+      console.log(reply.already ? `${id} was already paused.` : `Paused ${id}.`);
+      break;
+    case "resume":
+      console.log(reply.already ? `${id} is already recording.` : `Resumed ${id}.`);
+      break;
+    case "stop":
+      console.log(`Stopped ${id}: ${reply.lines} lines.\nFiles: ${reply.dir}`);
+      break;
+    default:
+      console.log(JSON.stringify(reply));
   }
 }
 
@@ -233,47 +321,73 @@ function cmdDoctor() {
   }
   checks.push([true, "data folder", harkHome()]);
   checks.push([true, "in Rex", process.env.REX_BLOCK ? "yes: agent requests go to a pane beside hark" : "no: agent prompts are copied to the clipboard"]);
-  const agent = loadConfig().agent.command;
-  if (agent) checks.push([true, "agent command", agent]);
   for (const [ok, name, detail] of checks) console.log(`${ok ? "✓" : "✗"} ${name}${detail ? `: ${detail}` : ""}`);
   process.exitCode = checks.every(([ok]) => ok) ? 0 : 1;
 }
 
-async function cmdStart(args) {
+async function cmdOpen(args, { start }) {
   const problem = platformProblem(process.platform, process.arch, release());
   if (problem) fail(problem);
-  if (!process.stdin.isTTY || !process.stdout.isTTY) fail("the TUI needs a terminal. For scripts, use `hark transcript` and `hark post`.");
-  const running = currentSession();
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    fail("hark's screen needs a terminal. From a script or agent, use `hark record`, `hark transcript`, `hark post` (see `hark --help`).");
+  }
   if (args.file && !existsSync(resolve(args.file))) fail(`no such file: ${args.file}`);
-  if (running) fail(`session ${running} is already recording in another hark. Quit it first, or read it with \`hark transcript --follow\`.`);
+  if (args.continue) resolveSession(args.continue);
+  const running = currentSession();
+  if (start && running) fail(`session ${running} is already recording in another hark. Stop it there (or \`hark stop\`) first.`);
   const { runTui } = await import("../src/tui.js");
   const result = await runTui({
+    start,
+    continueId: args.continue || null,
     locale: args.locale,
-    source: args.mic ? "mic" : "system",
+    source: args.mic ? "mic" : "",
     file: args.file ? resolve(args.file) : null,
     realtime: Boolean(args.realtime),
     title: args.title,
     theme: args.theme,
     entry: entryPath,
   });
-  const md = join(result.dir, "transcript.md");
-  console.log(`hark: ${result.lines} lines saved. ${existsSync(md) ? md : result.dir}`);
+  for (const id of result.recorded) {
+    const md = join(sessionDir(id), "transcript.md");
+    if (!existsSync(join(sessionDir(id), "meta.json"))) continue;
+    console.log(`hark: ${id}: ${readTranscript(id).length} lines saved. ${existsSync(md) ? md : sessionDir(id)}`);
+  }
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.version) return console.log(pkg.version);
   if (args.help) return printHelp();
-  const command = args._[0] || "start";
+  // Recording options without a command (`hark --locale en-US`) mean start.
+  const startFlags = ["locale", "mic", "file", "title", "continue", "realtime"].some((k) => args[k] != null);
+  const command = args._[0] || (startFlags ? "start" : "open");
   switch (command) {
+    case "open":
+      return cmdOpen(args, { start: false });
     case "start":
-      return cmdStart(args);
+      return cmdOpen(args, { start: true });
+    case "record":
+      return cmdControl({ cmd: "record", continue: args.continue, locale: args.locale, source: args.mic ? "mic" : undefined, title: args.title }, args);
+    case "continue":
+      if (!args._[1]) fail("usage: hark continue <id>   (see `hark sessions`)");
+      resolveSession(args._[1]);
+      return cmdControl({ cmd: "record", continue: args._[1] }, args);
+    case "pause":
+    case "resume":
+    case "stop":
+      return cmdControl({ cmd: command }, args);
+    case "show":
+      return cmdShow(args);
+    case "rename":
+      return cmdRename(args);
+    case "delete":
+      return cmdDelete(args);
     case "transcript":
       return cmdTranscript(args);
     case "post":
       return cmdPost(args);
     case "status":
-      return cmdStatus(args);
+      return await cmdStatus(args);
     case "sessions":
       return cmdSessions(args);
     case "locales":

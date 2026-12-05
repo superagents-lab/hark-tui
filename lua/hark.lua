@@ -55,7 +55,7 @@ function M.setup(opts)
     description = "Start a live transcript of this Mac's audio next to the focused pane (your agent).",
     category = "Hark",
     keywords = "hark meeting transcript transcribe live captions agent listen record",
-    run = function(ctx) open_beside(ctx, LABEL, argv()) end,
+    run = function(ctx) open_beside(ctx, LABEL, argv("start")) end,
   }
 
   rex.action{
@@ -64,7 +64,7 @@ function M.setup(opts)
     description = "Start a live transcript of the microphone (an in-room conversation) next to the focused pane.",
     category = "Hark",
     keywords = "hark meeting transcript microphone mic in person room",
-    run = function(ctx) open_beside(ctx, LABEL .. " · mic", argv("--mic")) end,
+    run = function(ctx) open_beside(ctx, LABEL .. " · mic", argv("start", "--mic")) end,
   }
 
   rex.action{
@@ -75,7 +75,7 @@ function M.setup(opts)
     keywords = "hark meeting transcript tab",
     run = function(ctx)
       local_only(ctx)
-      local layout = { block = { flavor = SHELL, label = LABEL, options = { command = argv() } } }
+      local layout = { block = { flavor = SHELL, label = LABEL, options = { command = argv("start") } } }
       local _, err = rex.session.new_window{ window_label = LABEL, layout = layout, focus = true }
       if err ~= nil then error("hark: couldn't open a tab: " .. tostring(err), 0) end
     end,

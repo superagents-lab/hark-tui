@@ -43,19 +43,36 @@ speech recognizer. The first time you transcribe a language, macOS downloads its
 ## Use
 
 ```sh
-hark                    # transcribe this Mac's audio, in your system language
-hark --locale en-US     # the language spoken in the meeting
-hark --mic              # transcribe the microphone instead (a conversation in the room)
-hark --file call.m4a    # transcribe a recording
+hark                          # your recordings: open, continue, rename, delete, or press n
+hark start                    # start recording this Mac's audio right away
+hark start --locale en-US     # the language spoken in the meeting
+hark start --mic              # the microphone instead (a conversation in the room)
+hark start --file call.m4a    # transcribe a recording
+hark start --continue <id>    # record more into an earlier session
 ```
 
 The first time, macOS asks whether your terminal app may record system audio. Allow it in
 **System Settings → Privacy & Security → Screen & System Audio Recording**. The permission belongs to
 the terminal (Rex, Ghostty, iTerm…), so each terminal asks once.
 
+In the recordings list:
+
 | Key | |
 |---|---|
-| `space` | pause / resume |
+| `n` | new recording (this Mac's audio or the microphone) |
+| `enter` | open the selected recording |
+| `c` | continue recording into it |
+| `e` | rename it |
+| `d` | delete it (it moves to `~/.hark/trash`) |
+| `q` | quit |
+
+In a recording:
+
+| Key | |
+|---|---|
+| `space` | pause / resume (while recording) |
+| `x` | stop recording (while recording) |
+| `c` `e` `d` | continue, rename, delete (when stopped) |
 | `s` | ask your agent for a summary |
 | `t` | ask for a translation of the last few minutes |
 | `a` | ask a question about the meeting |
@@ -63,34 +80,47 @@ the terminal (Rex, Ghostty, iTerm…), so each terminal asks once.
 | `p` | choose which pane is your agent (Rex) |
 | `tab` | switch between transcript and agent panel |
 | `↑` `↓` `j` `k` `PgUp` `PgDn` | scroll (`G` jumps back to live) |
-| `q` | stop and quit |
+| `esc` | back to the list (a recording keeps going) |
+| `q` | quit (stops the recording first) |
 
-When you quit, the transcript is saved as Markdown next to its raw lines.
+Lines are saved as they're transcribed; when a recording stops, hark also writes it out as
+Markdown.
 
 ## How hark talks to your agent
 
-hark never calls a model. When you press `s`, `t`, `a` or `i`, it hands the request over in one of
-three ways:
+hark never calls a model, and never starts an agent of its own. When you press `s`, `t`, `a` or
+`i`, the request goes to the agent you're already working with:
 
-1. **Inside [Rex](https://www.superlogical.com/rex)**: hark types a one-line request into the pane
-   beside it, where your agent runs. The request tells the agent how to read the transcript and how
-   to post the result back. If the tab has several panes, hark asks which one once.
-2. **An agent command**: set `agent.command` (below), and hark runs it with the transcript on stdin
-   and shows what it prints. Use this for headless agents like `claude -p`.
-3. **Anywhere else**: hark copies the request to the clipboard for you to paste into your agent.
+1. **Inside [Rex](https://www.superlogical.com/rex)**: hark types a one-line request into your
+   agent's pane. The request tells the agent how to read the transcript and how to post the result
+   back. The first time, hark asks which pane is your agent.
+2. **Anywhere else**: hark copies the request to the clipboard for you to paste into your agent.
 
-Any agent can also use hark directly, without being asked:
+## Everything in hark is a command too
+
+Whatever you can do in hark's screen, an agent can do from the command line, without being asked
+and without hark's screen in front of it:
 
 ```sh
-hark transcript                     # the session being recorded (or the newest one)
-hark transcript --since 10m         # just the last ten minutes
+hark status --json                  # is hark open, is it recording, which session
+hark sessions --json                # every recording
+hark show <id> [--json]             # a session's details, agent posts and transcript
+hark transcript --since 10m         # the last ten minutes (of the live session, by default)
 hark transcript --follow            # keep printing new lines
-hark transcript --json              # one JSON object per line
 hark post --section summary --from claude < summary.md   # shows up in hark's Agent panel
-hark status --json
+
+hark record [--locale en-US] [--mic] [--title …]   # have the open hark start recording
+hark continue <id>                  # record more into an earlier session
+hark pause | resume | stop
+hark rename <id> "Weekly sync"
+hark delete <id>                    # moves it to ~/.hark/trash
 ```
 
-Sections are `summary`, `answer`, `translation`, `action-items` and `note`.
+Reading and changing sessions works on the files, whether or not hark is open. Recording runs in
+hark's screen, so `record`, `continue`, `pause`, `resume` and `stop` go to the open hark over a local
+socket. If hark isn't open, an agent in Rex can open it beside itself: `rex split -- hark start`.
+
+Post sections are `summary`, `answer`, `translation`, `action-items` and `note`.
 
 ## Files
 
@@ -99,8 +129,10 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 ```
 ~/.hark/
   config.json
+  hark.sock             while hark is open: how `hark record`, `stop`… reach it
+  trash/                deleted sessions
   sessions/2026-12-05-1000/
-    meta.json           title, language, start and end
+    meta.json           title, language, and each recording run's start and end
     transcript.jsonl    one finalized line per row: { n, at, startMs, endMs, text }
     draft.json          the words still being recognized
     posts.jsonl         what agents posted
@@ -117,14 +149,15 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
   "replyLanguage": "Simplified Chinese",
   "translateTo": "Simplified Chinese",
   "translateMinutes": 5,
-  "agent": { "command": "", "block": "", "submit": true }
+  "agent": { "block": "", "submit": true }
 }
 ```
 
-- `locale`: the language spoken in meetings. `hark locales` lists what this Mac supports.
+- `locale`: the language spoken in meetings. Without it, hark uses your last recording's language,
+  then the system language. `hark locales` lists what this Mac supports.
 - `replyLanguage`, `translateTo`: what your agent should answer and translate in. Both default to
   your system language.
-- `agent.command`: a headless agent to run instead of typing into a pane, e.g. `"claude -p"`.
+- `agent.block`: the Rex pane to send requests to, instead of asking.
 - `agent.submit`: press Return after typing the request into the agent's pane.
 
 ## Rex
@@ -147,7 +180,7 @@ some misheard words.
 ```sh
 npm run build:native    # builds swift/ into native/hark-capture
 npm test
-node bin/hark.js --file some-recording.m4a --realtime
+node bin/hark.js start --file some-recording.m4a --realtime
 ```
 
 `hark-capture` can also be used on its own: `native/hark-capture listen --locale en-US` prints JSON

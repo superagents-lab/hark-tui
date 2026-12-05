@@ -103,3 +103,41 @@ test("level meter and markdown helpers", () => {
   assert.equal(levelMeter(0, 4), "████");
   assert.deepEqual(markdownRows("1. first\n2. second", 40, PLAIN), ["1. first", "2. second"]);
 });
+
+test("the recordings list shows each session and the selection", () => {
+  const sessions = [
+    { id: "2026-12-05-1400", startedAt: "2026-12-05T14:00:00Z", durationMs: 125_000, lines: 12, posts: 2, title: "Weekly sync", preview: "", recording: true },
+    { id: "2026-12-04-0900", startedAt: "2026-12-04T09:00:00Z", durationMs: 3_725_000, lines: 340, posts: 0, title: "", preview: "Good morning everyone." },
+  ];
+  for (const [w, h] of [[120, 20], [60, 12], [30, 8]]) {
+    const { lines } = renderScreen({ view: "library", library: { sessions, selected: 1 }, recording: { id: "2026-12-05-1400", elapsedMs: 125_000 } }, w, h, PLAIN);
+    assert.equal(lines.length, h);
+    for (const line of lines) assert.ok(cells(line) <= w);
+  }
+  const text = renderScreen({ view: "library", library: { sessions, selected: 1 }, recording: null }, 120, 20, PLAIN).lines.map(strip).join("\n");
+  assert.match(text, /Recordings/);
+  assert.match(text, /● .*02:05 .*12 lines ✦2 .*Weekly sync/);
+  assert.match(text, /1:02:05 .*340 lines .*Good morning everyone\./);
+  assert.match(text, /n new recording/);
+  const empty = renderScreen({ view: "library", library: { sessions: [], selected: 0 } }, 100, 12, PLAIN).lines.map(strip).join("\n");
+  assert.match(empty, /No recordings yet/);
+});
+
+test("a finished session shows its length, continue dividers and its own keys", () => {
+  const lines = [
+    { n: 1, at: "2026-12-05T10:00:00Z", text: "Before the break." },
+    { n: 2, at: "2026-12-05T11:00:05Z", text: "After the break." },
+  ];
+  const segments = [
+    { startedAt: "2026-12-05T10:00:00Z", endedAt: "2026-12-05T10:30:00Z" },
+    { startedAt: "2026-12-05T11:00:00Z", endedAt: "2026-12-05T11:10:00Z" },
+  ];
+  const text = renderScreen(baseState({ phase: "ended", durationMs: 40 * 60_000, lines, segments, draft: "" }), 120, 20, PLAIN).lines.map(strip).join("\n");
+  assert.match(text, /■ 40:00/);
+  assert.match(text, /Before the break\.[^\n]*\n[^\n]*continued \d\d:\d\d:\d\d[^\n]*\n[^\n]*After the break\./);
+  assert.match(text, /c continue recording/);
+  assert.doesNotMatch(text, /space pause/);
+  const live = renderScreen(baseState({ priorMs: 60_000 }), 120, 20, PLAIN).lines.map(strip).join("\n");
+  assert.match(live, /● REC 02:05/);
+  assert.match(live, /x stop/);
+});
