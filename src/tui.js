@@ -1,12 +1,14 @@
-// Terminal runtime: alt screen, keys, the recordings list, the capture helper, the
-// control socket agents use, and handing requests to the person's agent.
+// The terminal app: the recordings list, a recording, the capture helper, the control socket
+// agents use, and handing requests to the person's agent. tui runs the terminal (keys, mouse,
+// paste, Unicode widths, screen diffing); this file keeps hark's state and draws it with
+// `drawHark` from view.js.
 import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { basename, join } from "node:path";
+import { matchesShortcut, runApp } from "tui";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
 import { startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
 import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
-import { keyEvent, renderScreen } from "./render.js";
 import {
   clearCurrent,
   configPath,
@@ -28,44 +30,20 @@ import {
   systemLocale,
 } from "./store.js";
 import { findSegment, segmentLines } from "./segments.js";
-import { palette, screenFrame } from "./text.js";
+import { palette } from "./theme.js";
+import { drawHark } from "./view.js";
 
-const out = (text) => process.stdout.write(text);
-
-function createScreen() {
-  const { stdin, stdout } = process;
-  let open = false;
-  return {
-    get width() { return stdout.columns || 100; },
-    get height() { return stdout.rows || 30; },
-    start() {
-      open = true;
-      out("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h");
-      if (stdin.isTTY) stdin.setRawMode(true);
-      stdin.resume();
-    },
-    draw(lines) {
-      out(screenFrame(lines, stdout.columns || 100, stdout.rows || 30));
-    },
-    stop() {
-      if (!open) return;
-      open = false;
-      out("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");
-      if (stdin.isTTY) stdin.setRawMode(false);
-      stdin.pause();
-    },
-  };
-}
-
-/** Terminal background brightness via OSC 11 (defaults to dark). */
+/** Terminal background brightness via OSC 11 (defaults to dark). Asked before tui takes the terminal. */
 function detectDark(timeoutMs = 150) {
-  const { stdin } = process;
+  const { stdin, stdout } = process;
   if (!stdin.isTTY) return Promise.resolve(true);
   return new Promise((resolve) => {
     let reply = "";
     const done = (dark) => {
       clearTimeout(timer);
       stdin.off("data", listen);
+      stdin.setRawMode(false);
+      stdin.pause();
       resolve(dark);
     };
     const listen = (data) => {
@@ -79,60 +57,25 @@ function detectDark(timeoutMs = 150) {
     stdin.setRawMode(true);
     stdin.resume();
     stdin.on("data", listen);
-    out("\x1b]11;?\x1b\\");
+    stdout.write("\x1b]11;?\x1b\\");
   });
 }
 
-export function parseKeys(data) {
-  const found = [];
-  let rest = String(data);
-  const named = [
-    ["\x1b[A", "up"], ["\x1bOA", "up"],
-    ["\x1b[B", "down"], ["\x1bOB", "down"],
-    ["\x1b[5~", "pageup"], ["\x1b[6~", "pagedown"],
-    ["\x1b[H", "home"], ["\x1b[F", "end"],
-    ["\x1b[Z", "shift-tab"],
-    ["\t", "tab"],
-    ["\r", "enter"], ["\n", "enter"],
-    ["\x7f", "backspace"], ["\b", "backspace"],
-    ["\x03", "interrupt"],
-    ["\x15", "clear-line"],
-  ];
-  while (rest.length > 0) {
-    const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(rest);
-    if (mouse) {
-      const btn = Number(mouse[1]);
-      const x = Number(mouse[2]) - 1;
-      const y = Number(mouse[3]) - 1;
-      if (mouse[4] === "M" && btn === 64) found.push({ name: "wheel-up", x, y });
-      else if (mouse[4] === "M" && btn === 65) found.push({ name: "wheel-down", x, y });
-      else if (mouse[4] === "M" && btn === 0) found.push({ name: "click", x, y });
-      rest = rest.slice(mouse[0].length);
-      continue;
-    }
-    const hit = named.find(([seq]) => rest.startsWith(seq));
-    if (hit) {
-      found.push({ name: hit[1] });
-      rest = rest.slice(hit[0].length);
-      continue;
-    }
-    if (rest[0] === "\x1b") {
-      const other = /^\x1b(\[[0-9;?<>]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|O.)/.exec(rest);
-      if (other) {
-        rest = rest.slice(other[0].length);
-        continue;
-      }
-      found.push({ name: "escape" });
-      rest = rest.slice(1);
-      continue;
-    }
-    const ch = String.fromCodePoint(rest.codePointAt(0));
-    if (ch >= " ") found.push({ name: "text", text: ch });
-    rest = rest.slice(ch.length);
-  }
-  return found;
+/** A key as the terminal sends it, from a shortcut: what a click on a footer key presses. */
+export function keyFor(shortcut) {
+  const name = { esc: "escape", space: " " }[shortcut] ?? shortcut;
+  const single = [...name].length === 1;
+  return {
+    name: single ? "char" : name,
+    text: single ? name : "",
+    base: single ? (name === " " ? "space" : name.toLowerCase()) : name,
+    event: "press",
+    ctrl: false,
+    alt: false,
+    shift: false,
+    alone: true,
+  };
 }
-
 
 /** Recorded time of a recording in progress: earlier runs, plus this one without its pauses. */
 function elapsedMs(r, now = Date.now()) {
@@ -141,7 +84,6 @@ function elapsedMs(r, now = Date.now()) {
   return r.priorMs + Math.max(0, now - r.startedAt - r.pausedMs - pausing);
 }
 
-const popCodePoint = (str) => [...String(str || "")].slice(0, -1).join("");
 const RECORDING_PHASES = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
 
 /**
@@ -154,18 +96,14 @@ export async function runTui(options = {}) {
   const config = loadConfig(env);
   const cmd = harkCommand({ entry: options.entry, env });
 
-  const term = createScreen();
   let dark = options.theme === "light" ? false : options.theme === "dark" ? true : await detectDark();
   let colors = palette(dark);
 
   // What's on screen, apart from the session data itself.
   const ui = {
     view: "library",
-    follow: true,
-    scroll: 0,
-    postFollow: true,
-    postScroll: 0,
-    focus: "transcript",
+    scroll: null, // the transcript's first row in view; null follows the newest line
+    postScroll: null, // the agent panel's; null follows the newest post
     notice: "",
     error: "",
     modal: null,
@@ -180,10 +118,9 @@ export async function runTui(options = {}) {
   const pending = new Map(); // session id -> requests waiting for an agent post
   const recorded = [];
   let agentBlock = config.agent.block || "";
-  let layout = { transcriptMax: 0, transcriptTop: 0, postsMax: 0, postsTop: 0 };
+  let app = null; // tui's app, once it runs
   let closed = false;
   let quitting = false;
-  let drawTimer = null;
   let noticeTimer = null;
   let control = null;
   let notes = null; // the NotesWorker, for one session at a time
@@ -224,15 +161,9 @@ export async function runTui(options = {}) {
     };
   }
 
-  function draw() {
-    if (closed) return;
-    drawTimer = null;
-    ui.now = Date.now();
-    layout = renderScreen(viewModel(), term.width, term.height, colors);
-    term.draw(layout.lines);
-  }
+  /** Draws the change: tui draws once for any number of changes in one turn of the event loop. */
   const schedule = () => {
-    if (!drawTimer && !closed) drawTimer = setTimeout(draw, 33);
+    if (!closed) app?.frame.redraw();
   };
 
   /** A message in the footer. Errors from a failed recording stay until dismissed. */
@@ -263,7 +194,6 @@ export async function runTui(options = {}) {
     unwatchViewing();
     viewing = null;
     ui.view = "library";
-    ui.focus = "transcript";
     refreshLibrary();
     const idx = selectId ? library.sessions.findIndex((s) => s.id === selectId) : -1;
     if (idx >= 0) library.selected = idx;
@@ -283,7 +213,7 @@ export async function runTui(options = {}) {
   function showSession(id) {
     unwatchViewing();
     viewing = { id, meta: readMeta(id, env), lines: readTranscript(id, {}, env), posts: readPosts(id, env) };
-    Object.assign(ui, { view: "session", follow: true, scroll: 0, postFollow: true, postScroll: 0, focus: "transcript", selectedSegment: null, pinSegment: false });
+    Object.assign(ui, { view: "session", scroll: null, postScroll: null, selectedSegment: null, pinSegment: false });
     const dir = sessionDir(id, env);
     watched = ["transcript.jsonl", "posts.jsonl", "meta.json"].map((f) => join(dir, f));
     for (const file of watched) watchFile(file, { interval: 400 }, reloadViewing);
@@ -724,8 +654,10 @@ export async function runTui(options = {}) {
   function selectSegment(id) {
     ui.selectedSegment = id;
     ui.pinSegment = id != null;
-    ui.follow = id == null;
-    ui.postFollow = id == null;
+    if (id == null) {
+      ui.scroll = null;
+      ui.postScroll = null;
+    }
     schedule();
   }
 
@@ -780,23 +712,7 @@ export async function runTui(options = {}) {
     }
   }
 
-  // ---- Keys ----
-
-  function scrollBy(delta) {
-    ui.pinSegment = false;
-    if (ui.focus === "agent") {
-      const top = ui.postFollow ? layout.postsMax : layout.postsTop;
-      const next = Math.max(0, Math.min(layout.postsMax, top + delta));
-      ui.postFollow = next >= layout.postsMax;
-      ui.postScroll = next;
-    } else {
-      const top = ui.follow ? layout.transcriptMax : layout.transcriptTop;
-      const next = Math.max(0, Math.min(layout.transcriptMax, top + delta));
-      ui.follow = next >= layout.transcriptMax;
-      ui.scroll = next;
-    }
-    schedule();
-  }
+  // ---- Keys and the mouse ----
 
   function moveSelection(delta) {
     if (!library.sessions.length) return;
@@ -804,73 +720,62 @@ export async function runTui(options = {}) {
     schedule();
   }
 
-  function handleModalKey(key) {
+  /** Closes the dialog with its answer: null when canceled. */
+  function modalDone(value) {
     const m = ui.modal;
-    if (key.name === "escape" || key.name === "interrupt") {
-      ui.modal = null;
-      m.onDone?.(null);
-      schedule();
-      return;
+    if (!m) return;
+    if (m.kind === "input" && value != null) {
+      value = value.trim();
+      if (!value && !m.allowEmpty) return;
     }
-    if (m.kind === "input") {
-      if (key.name === "enter") {
-        const value = m.value.trim();
-        if (value || m.allowEmpty) {
-          ui.modal = null;
-          m.onDone?.(value);
-        }
-      } else if (key.name === "backspace") m.value = popCodePoint(m.value);
-      else if (key.name === "clear-line") m.value = "";
-      else if (key.name === "text") m.value += key.text;
-    } else if (m.kind === "pick") {
-      if (key.name === "up" || (key.name === "text" && key.text === "k")) m.selected = Math.max(0, m.selected - 1);
-      else if (key.name === "down" || (key.name === "text" && key.text === "j")) m.selected = Math.min(m.options.length - 1, m.selected + 1);
-      else if (key.name === "enter") {
-        ui.modal = null;
-        m.onDone?.(m.options[m.selected].value);
-      }
-    } else if (m.kind === "confirm") {
-      if (key.name === "enter" || (key.name === "text" && key.text.toLowerCase() === "y")) {
-        ui.modal = null;
-        m.onDone?.(true);
-      } else if (key.name === "text" && key.text.toLowerCase() === "n") {
-        ui.modal = null;
-        m.onDone?.(false);
-      }
-    }
+    ui.modal = null;
+    m.onDone?.(value);
     schedule();
   }
 
-  // ---- Mouse and the actions menu ----
-
-  /** A click does what its target's key does, or selects what's under it. */
-  function handleClick(x, y) {
-    const hit = [...(layout.hits || [])].reverse().find((h) => h.y === y && x >= h.x0 && x < h.x1);
-    if (ui.modal) {
-      if (!hit) return;
-      if (hit.option != null) {
-        ui.modal.selected = hit.option;
-        handleModalKey({ name: "enter" });
-      } else if (hit.key) handleModalKey(hit.key);
-      return;
-    }
-    if (!hit) return;
-    if (hit.key) handleKey(hit.key);
-    else if (hit.session != null) {
-      // First click selects, a click on the selected row opens it.
-      if (library.selected === hit.session) {
-        const s = selectedSession();
-        if (s) showSession(s.id);
-      } else {
-        library.selected = hit.session;
-        schedule();
+  // A click on a recording selects it; a click on the selected one opens it.
+  let pressedNew = false;
+  const handlers = {
+    press: (shortcut) => handleKey(keyFor(shortcut)),
+    scrollTranscript: (offset) => {
+      ui.pinSegment = false;
+      ui.scroll = offset;
+      schedule();
+    },
+    scrollPosts: (offset) => {
+      ui.pinSegment = false;
+      ui.postScroll = offset;
+      schedule();
+    },
+    pressSegment: (id) => selectSegment(id === ui.selectedSegment ? null : id),
+    highlightSession: (id, details) => {
+      const idx = library.sessions.findIndex((s) => s.id === id);
+      if (idx < 0) return;
+      pressedNew = details?.source === "mouse" && idx !== library.selected;
+      library.selected = idx;
+      schedule();
+    },
+    openSession: (id) => {
+      if (pressedNew) {
+        pressedNew = false;
+        return;
       }
-    } else if (hit.segment != null) selectSegment(hit.segment === ui.selectedSegment ? null : hit.segment);
-  }
+      if (library.sessions.some((s) => s.id === id)) showSession(id);
+    },
+    modalInput: (value) => {
+      if (ui.modal) ui.modal.value = value;
+      schedule();
+    },
+    modalHighlight: (index) => {
+      if (ui.modal) ui.modal.selected = index;
+      schedule();
+    },
+    modalDone,
+  };
 
   /** Every action for where you are, with its key: for when you don't remember the key. */
   function menuActions() {
-    const a = (label, key) => ({ label, hint: key, value: keyEvent(key) });
+    const a = (label, key) => ({ label, hint: key, value: key });
     if (ui.view === "library") {
       const s = selectedSession();
       return [
@@ -908,7 +813,7 @@ export async function runTui(options = {}) {
       subtitle: "Click one, or press its key next time.",
       options: menuActions(),
       selected: 0,
-      onDone: (key) => key && handleKey(key),
+      onDone: (key) => key && handleKey(keyFor(key)),
     };
     schedule();
   }
@@ -929,14 +834,14 @@ export async function runTui(options = {}) {
     shutdown();
   }
 
+  // The list moves with the arrows itself (it's a tui Listbox); these are hark's own keys.
   function handleLibraryKey(key, ch) {
-    if (key.name === "up" || ch === "k" || key.name === "wheel-up") moveSelection(-1);
-    else if (key.name === "down" || ch === "j" || key.name === "wheel-down") moveSelection(1);
-    else if (key.name === "pageup") moveSelection(-(term.height - 6));
-    else if (key.name === "pagedown") moveSelection(term.height - 6);
-    else if (key.name === "home" || ch === "g") moveSelection(-1e9);
-    else if (key.name === "end" || ch === "G") moveSelection(1e9);
-    else if (key.name === "enter" || key.name === "tab") {
+    if (ch === "k") moveSelection(-1);
+    else if (ch === "j") moveSelection(1);
+    else if (ch === "g") moveSelection(-1e9);
+    else if (ch === "G") moveSelection(1e9);
+    else if (key.name === "tab" || key.name === "enter") {
+      // Enter reaches here from the footer or the menu; the list takes the key itself.
       const s = selectedSession();
       if (s) showSession(s.id);
     } else if (ch === "n") chooseNewRecording();
@@ -946,28 +851,18 @@ export async function runTui(options = {}) {
     else if (key.name === "escape") {
       if (ui.error) setNotice("");
       else if (rec) showSession(rec.id);
+      else return false;
     } else if (ch === "q") quit();
+    else return false;
+    return true;
   }
 
+  // The panes scroll with their keys themselves (tab moves between them); these are hark's own.
   function handleSessionKey(key, ch) {
     const live = rec?.id === viewing.id;
-    if (key.name === "up" || ch === "k") scrollBy(-1);
-    else if (key.name === "down" || ch === "j") scrollBy(1);
-    else if (key.name === "wheel-up" || key.name === "wheel-down") {
-      // The wheel scrolls the pane under the pointer.
-      const a = layout.agentArea;
-      if (a && key.x != null) ui.focus = key.x >= a.x && key.y >= a.y ? "agent" : "transcript";
-      scrollBy(key.name === "wheel-up" ? -3 : 3);
-    } else if (key.name === "pageup") scrollBy(-(term.height - 6));
-    else if (key.name === "pagedown") scrollBy(term.height - 6);
-    else if (key.name === "home" || ch === "g") scrollBy(-1e9);
-    else if (key.name === "end" || ch === "G") scrollBy(1e9);
-    else if (key.name === "tab" || key.name === "shift-tab") {
-      ui.focus = ui.focus === "agent" ? "transcript" : "agent";
-      schedule();
-    } else if (key.name === "escape") {
+    if (key.name === "escape") {
       if (ui.error) setNotice("");
-      else if (ui.selectedSegment != null || !ui.follow || !ui.postFollow) selectSegment(null);
+      else if (ui.selectedSegment != null || ui.scroll != null || ui.postScroll != null) selectSegment(null);
       else showLibrary(viewing.id);
     } else if (ch === "[") stepSegment(-1);
     else if (ch === "]") stepSegment(1);
@@ -978,46 +873,44 @@ export async function runTui(options = {}) {
     else if (ch === "a") askFlow();
     else if (ch === "p") pickPane();
     else if (ch === "q") quit();
-    else if (live) {
-      if (ch === " ") {
-        if (rec.phase === "listening") rec.capture.pause();
-        else if (rec.phase === "paused") rec.capture.resume();
-      } else if (ch === "x") {
-        confirm("Stop recording?", "You can continue it later with c.", () => stopRecording());
-      }
-    } else if (ch === "c") continueSession(viewing.id);
-    else if (ch === "e") renameFlow(viewing.id);
-    else if (ch === "d") deleteFlow(viewing.id);
+    else if (live && ch === " ") {
+      if (rec.phase === "listening") rec.capture.pause();
+      else if (rec.phase === "paused") rec.capture.resume();
+    } else if (live && ch === "x") {
+      confirm("Stop recording?", "You can continue it later with c.", () => stopRecording());
+    } else if (!live && ch === "c") continueSession(viewing.id);
+    else if (!live && ch === "e") renameFlow(viewing.id);
+    else if (!live && ch === "d") deleteFlow(viewing.id);
+    else return false;
+    return true;
   }
 
+  /** Keys no focused part took: true when hark did something with it. */
   function handleKey(key) {
-    if (quitting) return;
-    if (key.name === "interrupt") {
+    if (quitting) return true;
+    if (matchesShortcut(key, "ctrl+c")) {
       quit({ ask: false });
-      return;
-    }
-    if (key.name === "click") {
-      handleClick(key.x, key.y);
-      schedule();
-      return;
+      return true;
     }
     if (ui.modal) {
-      handleModalKey(key);
-      return;
+      // Dialog parts take their own keys; a footer click while one is open means nothing.
+      return false;
     }
-    const ch = key.name === "text" ? key.text : null;
+    if (key.name === "mouse") return false;
+    // A character typed alone: inside a paste, letters are text, never commands.
+    const ch = key.name === "char" && !key.ctrl && !key.alt && key.alone !== false ? key.text : null;
     if (ch === "T") {
       dark = !dark;
       colors = palette(dark);
+      if (app) app.frame.theme = colors.theme;
       schedule();
-      return;
+      return true;
     }
     if (ch === "?") {
       openMenu();
-      return;
+      return true;
     }
-    if (ui.view === "library") handleLibraryKey(key, ch);
-    else handleSessionKey(key, ch);
+    return ui.view === "library" ? handleLibraryKey(key, ch) : handleSessionKey(key, ch);
   }
 
   // ---- Lifecycle ----
@@ -1028,27 +921,46 @@ export async function runTui(options = {}) {
   function shutdown() {
     if (closed) return;
     closed = true;
-    if (drawTimer) clearTimeout(drawTimer);
     if (noticeTimer) clearTimeout(noticeTimer);
     clearInterval(clock);
     clearInterval(libraryTimer);
     unwatchViewing();
     notes?.stop();
     control?.close();
-    process.stdout.off("resize", onResize);
-    process.stdin.off("data", onData);
-    term.stop();
+    process.off("SIGTERM", onSignal);
+    process.off("SIGHUP", onSignal);
+    app?.stop?.();
     exitResolve({ recorded });
   }
 
-  const onResize = () => schedule();
-  const onData = (buf) => {
-    for (const key of parseKeys(buf.toString("utf8"))) handleKey(key);
-  };
+  const onSignal = () => quit({ ask: false });
 
-  term.start();
-  process.stdout.on("resize", onResize);
-  process.stdin.on("data", onData);
+  // tui takes the terminal: the alternate screen, raw keys, paste, the mouse. It ends a
+  // process on SIGTERM and SIGHUP; hark stops its recording first (the helper flushes its
+  // last words), so those signals are hark's own.
+  const signals = ["SIGTERM", "SIGHUP"];
+  const before = new Map(signals.map((name) => [name, new Set(process.listeners(name))]));
+  refreshLibrary();
+  app = (options.runApp || runApp)({
+    view: (frame) => {
+      ui.now = Date.now();
+      drawHark(frame, viewModel(), colors, handlers);
+    },
+    keys: (key) => handleKey(key),
+    mouse: true,
+    theme: colors.theme,
+  });
+  for (const name of signals) {
+    for (const listener of process.listeners(name)) if (!before.get(name).has(listener)) process.off(name, listener);
+    process.on(name, onSignal);
+  }
+  // Ctrl+C that nothing took (a dialog is open): tui gives the terminal back; stop cleanly.
+  app.done?.().then(() => {
+    if (!closed) {
+      quitting = true;
+      stopRecording().then(shutdown);
+    }
+  });
   const clock = setInterval(schedule, 1000);
   // Other processes add and delete sessions; keep the list current while it's shown.
   const libraryTimer = setInterval(() => {
@@ -1057,11 +969,9 @@ export async function runTui(options = {}) {
       schedule();
     }
   }, 2000);
-  process.once("SIGTERM", () => quit({ ask: false }));
-  process.once("SIGHUP", () => quit({ ask: false }));
 
   try {
-    control = await serveControl(onControl, env);
+    control = options.control === false ? null : await serveControl(onControl, env);
   } catch {
     control = null;
   }
@@ -1070,7 +980,8 @@ export async function runTui(options = {}) {
     const started = tryStart({ continueId: options.continueId, locale: options.locale, source: options.source, file: options.file, realtime: options.realtime, title: options.title });
     if (!started) showLibrary();
   }
-  if (!control) setNotice("Another hark is open: `hark stop`, `hark pause` and `hark record` go to that one.", true);
-  draw();
+  if (!control && options.control !== false) setNotice("Another hark is open: `hark stop`, `hark pause` and `hark record` go to that one.", true);
+  schedule();
+  if (options.onApp) options.onApp(app, { quit: () => quit({ ask: false }) });
   return exited;
 }

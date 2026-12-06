@@ -1,0 +1,177 @@
+// hark's whole screen, driven like a person would: keys and clicks on tui's test app, with
+// sessions in a temporary HARK_HOME. Recording needs macOS, so these cover everything else.
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createTestApp } from "tui";
+import { appendPost, createSession, readMeta } from "../src/store.js";
+import { runTui } from "../src/tui.js";
+
+function seed(env, title, lines = 30) {
+  const w = createSession({ title, locale: "en-US", source: "system" }, env);
+  w.markStarted(Date.parse("2026-12-05T10:00:00Z"));
+  for (let i = 0; i < lines; i++) w.appendFinal({ text: `line ${i + 1}`, startMs: i * 10_000, endMs: i * 10_000 + 8000 });
+  w.finish();
+  return w.id;
+}
+
+async function open(env, { columns = 120, rows = 30 } = {}) {
+  let app;
+  const exited = runTui({ env, theme: "dark", control: false, runApp: (options) => (app = createTestApp({ ...options, columns, rows })) });
+  await new Promise((resolve) => setImmediate(resolve));
+  app.settle();
+  const text = () => app.screen().join("\n");
+  const quit = async () => {
+    for (let i = 0; i < 3 && !/Recordings/.test(text()); i++) app.press("escape");
+    app.press("q");
+    return exited;
+  };
+  return { app, text, quit };
+}
+
+/** Runs a test on an open hark, and quits it even when an assertion fails. */
+async function withHark(env, size, body) {
+  const hark = await open(env, size);
+  try {
+    await body(hark);
+  } finally {
+    await hark.quit();
+  }
+}
+
+const freshEnv = () => ({ HARK_HOME: mkdtempSync(join(tmpdir(), "hark-tui-")) });
+
+test("opens a recording from the list, picks segments, and goes back", async () => {
+  const env = freshEnv();
+  const id = seed(env, "Weekly sync");
+  appendPost(id, { from: "claude", section: "recap", segment: 1, text: "- Opening" }, env);
+  await withHark(env, {}, async ({ app, text }) => {
+    assert.match(text(), /Recordings\s+1/);
+    assert.match(text(), /Weekly sync/);
+    app.press("enter");
+    assert.match(text(), /■ /);
+    assert.match(text(), /line 30/, "a session opens at its newest line");
+    app.press("]");
+    assert.match(text(), /▶─ 1 ·/);
+    assert.match(text(), /line 1\b/, "both panes jump to the picked segment");
+    assert.match(text(), /segment 1 · esc back to live/);
+    app.press("escape");
+    assert.match(text(), /line 30/);
+    assert.doesNotMatch(text(), /▶─/);
+    app.press("escape");
+    assert.match(text(), /Recordings/);
+  });
+});
+
+test("a click selects a recording and a second click opens it", async () => {
+  const env = freshEnv();
+  seed(env, "Older");
+  await new Promise((resolve) => setTimeout(resolve, 1100)); // session ids are per minute and second
+  seed(env, "Newer");
+  await withHark(env, {}, async ({ app, text }) => {
+    const older = app.find("Older");
+    assert.ok(older);
+    app.click(older.x, older.y);
+    assert.match(text(), /Recordings/, "the first click only selects");
+    app.click(older.x, older.y);
+    assert.match(text(), /■ /);
+    assert.match(text(), /Older/);
+  });
+});
+
+test("rename and delete go through their dialogs", async () => {
+  const env = freshEnv();
+  const id = seed(env, "Weekly sync");
+  await withHark(env, {}, async ({ app, text }) => {
+    app.press("e");
+    assert.match(text(), /Rename recording/);
+    app.press("ctrl+u");
+    app.type("产品周会");
+    app.press("enter");
+    assert.equal(readMeta(id, env).title, "产品周会");
+    assert.match(text(), /Renamed to "产品周会"/);
+    app.press("d");
+    assert.match(text(), /Delete "产品周会"\?/);
+    app.press("n");
+    assert.ok(existsSync(join(env.HARK_HOME, "sessions", id, "meta.json")), "n keeps it");
+    app.press("d");
+    const yes = app.find("[ Yes ]");
+    app.click(yes.x + 2, yes.y);
+    assert.ok(!existsSync(join(env.HARK_HOME, "sessions", id, "meta.json")), "yes moves it to the trash");
+    assert.match(text(), /No recordings yet/);
+  });
+});
+
+test("the actions menu runs what it lists, and q quits", async () => {
+  const env = freshEnv();
+  seed(env, "Weekly sync");
+  await withHark(env, { columns: 90, rows: 26 }, async ({ app, text }) => {
+    app.press("enter");
+    app.press("?");
+    assert.match(text(), /Actions/);
+    assert.match(text(), /Rename {2}e/);
+    const rename = app.find("Rename  e");
+    app.click(rename.x, rename.y);
+    assert.match(text(), /Rename recording/);
+    app.press("escape");
+    assert.doesNotMatch(text(), /Rename recording/);
+    // T switches between the light and dark colors.
+    const before = app.cell(1, 0).fg;
+    app.press("T");
+    assert.notEqual(app.cell(1, 0).fg, before);
+  });
+});
+
+test("q quits, and says which sessions it recorded into", async () => {
+  const env = freshEnv();
+  const { quit } = await open(env);
+  assert.deepEqual(await quit(), { recorded: [] });
+});
+
+test("records with the helper: lines arrive, space pauses, x stops", async () => {
+  // The helper runs with hark's environment: PATH finds node for the stand-in.
+  const env = { PATH: process.env.PATH, ...freshEnv(), HARK_CAPTURE: join(import.meta.dirname, "fixtures", "fake-capture.mjs") };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (check) => {
+    for (let i = 0; i < 100 && !check(); i++) await wait(20);
+  };
+  const { app, text, quit } = await open(env);
+  try {
+    app.press("n");
+    assert.match(text(), /New recording/);
+    app.press("enter");
+    await until(() => /Last|大家好/.test(text()));
+    assert.match(text(), /● REC/);
+    assert.match(text(), /Revenue grew 12% last quarter\./);
+    assert.match(text(), /大家好，今天我们讨论定价。/);
+    app.press("space");
+    await until(() => /PAUSED/.test(text()));
+    assert.match(text(), /❚❚ PAUSED/);
+    app.press("space");
+    await until(() => /● REC/.test(text()));
+    app.press("x");
+    assert.match(text(), /Stop recording\?/);
+    app.press("y");
+    await until(() => /■ /.test(text()));
+    assert.match(text(), /Last words\./);
+    assert.match(text(), /c continue recording/);
+  } finally {
+    const { recorded } = await quit();
+    assert.equal(recorded.length, 1);
+  }
+});
+
+test("footer keys are buttons: a click on enter opens the selected recording", async () => {
+  const env = freshEnv();
+  seed(env, "Weekly sync");
+  await withHark(env, {}, async ({ app, text }) => {
+    const open = app.find("enter open");
+    app.click(open.x + 1, open.y);
+    assert.match(text(), /■ /);
+    const back = app.find("esc back");
+    app.click(back.x, back.y);
+    assert.match(text(), /Recordings/);
+  });
+});

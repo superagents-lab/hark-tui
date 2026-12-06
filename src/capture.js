@@ -58,7 +58,7 @@ export function splitEvents(buffer) {
  * Start capturing. Emits "event" for every helper event and "exit" with the exit code.
  * Returns { emitter, pause(), resume(), stop() }.
  */
-export function startCapture({ locale, source = "system", file = null, realtime = false, binary = findCaptureBinary(), env = process.env } = {}) {
+export function startCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env) } = {}) {
   const emitter = new EventEmitter();
   if (!binary) {
     queueMicrotask(() => {
