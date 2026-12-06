@@ -195,8 +195,8 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 ```json
 {
   "locale": "en-US",
-  "replyLanguage": "Simplified Chinese",
-  "translateTo": "Simplified Chinese",
+  "replyLanguage": "English",
+  "translateTo": "Spanish",
   "agent": { "block": "", "submit": true },
   "notes": { "command": "", "auto": false }
 }
@@ -230,6 +230,8 @@ some misheard words.
 ## Develop
 
 ```sh
+git clone https://github.com/superagents-lab/hark-tui.git
+cd hark-tui
 npm run build:native    # builds swift/ into native/hark-capture
 npm test
 node bin/hark.js start --file some-recording.m4a --realtime
@@ -240,4 +242,4 @@ lines (`draft`, `final`, `level`, `status`, `error`). See `swift/Sources/hark-ca
 
 ## License
 
-MIT
+[MIT](LICENSE)
