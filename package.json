@@ -42,11 +42,14 @@
     "arm64"
   ],
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "build:native": "sh script/build-native.sh",
     "prepack": "sh script/build-native.sh",
     "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "tui": "0.2.1"
   }
 }

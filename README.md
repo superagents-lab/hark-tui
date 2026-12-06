@@ -33,7 +33,7 @@ hark doesn't summarize or translate anything itself. Your agents do, in two ways
 ## Requirements
 
 - macOS 26 or later, Apple silicon
-- Node.js 20 or later
+- Node.js 24 or later
 
 ## Install
 
@@ -232,10 +232,19 @@ some misheard words.
 ```sh
 git clone https://github.com/superagents-lab/hark-tui.git
 cd hark-tui
+npm install
 npm run build:native    # builds swift/ into native/hark-capture
 npm test
 node bin/hark.js start --file some-recording.m4a --realtime
 ```
+
+hark's screen is built with [tui](https://github.com/vercel-labs/tui): it handles the terminal,
+keys, paste, the mouse, Unicode widths and screen diffing, and its list, input, dialog and Markdown
+components. `src/view.js` draws hark from its state; `src/ui.js` holds hark's own components (the
+scrolling panes, the footer's clickable keys, dialog buttons) on tui's primitive contract; and
+`src/tui.js` keeps the state. The tests drive the whole screen with tui's test app, keys and clicks
+included, and record with a stand-in helper (`tests/fixtures/fake-capture.mjs`), so they run on
+any machine.
 
 `hark-capture` can also be used on its own: `native/hark-capture listen --locale en-US` prints JSON
 lines (`draft`, `final`, `level`, `status`, `error`). See `swift/Sources/hark-capture/HarkCapture.swift`.
