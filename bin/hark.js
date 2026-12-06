@@ -62,6 +62,7 @@ Everything you can do in hark, an agent can do from the command line:
   hark pause | resume | stop         Control the recording in the open hark
   hark rename <id> <title>           Rename a session ("" clears the title)
   hark delete <id>                   Move a session to the trash (${join(harkHome(), "trash")})
+  hark mcp                           Serve an MCP server (snapshot, act) for the open hark screen
 
 Setup:
   hark locales                       Languages speech recognition supports here
@@ -427,6 +428,8 @@ async function cmdOpen(args, { start }) {
     if (!existsSync(join(sessionDir(id), "meta.json"))) continue;
     console.log(`hark: ${id}: ${readTranscript(id).length} lines saved. ${existsSync(md) ? md : sessionDir(id)}`);
   }
+  // tui/agent's socket server stops on process exit; exit once runTui finishes cleanly.
+  process.exit(process.exitCode ?? 0);
 }
 
 async function main() {
@@ -476,6 +479,11 @@ async function main() {
       return cmdLocales();
     case "doctor":
       return cmdDoctor();
+    case "mcp": {
+      const { harkAgent } = await import("../src/tui.js");
+      if (!harkAgent().serve()) fail("usage: hark mcp");
+      return;
+    }
     case "help":
       return printHelp();
     case "rex": {

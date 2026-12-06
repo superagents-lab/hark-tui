@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createTestApp } from "tui";
+import { createAgent } from "tui/agent";
 import { appendPost, createSession, readMeta } from "../src/store.js";
 import { runTui } from "../src/tui.js";
 
@@ -173,5 +174,59 @@ test("footer keys are buttons: a click on enter opens the selected recording", a
     const back = app.find("esc back");
     app.click(back.x, back.y);
     assert.match(text(), /Recordings/);
+  });
+});
+
+test("tui/agent snapshot and act drive library, session panes, footer and dialogs", async () => {
+  const env = freshEnv();
+  const id = seed(env, "Weekly sync", 40);
+  appendPost(id, { from: "claude", section: "recap", segment: 1, text: "- Opening" }, env);
+  await withHark(env, { columns: 120, rows: 24 }, async ({ app }) => {
+    const agent = createAgent(app);
+    const initial = agent.snapshot();
+    const list = initial.components.find((c) => c.ref === "recordings");
+    assert.ok(list);
+    assert.equal(list.items.length, 1);
+    assert.match(list.items[0].label, /Weekly sync/);
+
+    // Select recording via agent action -> opens session view
+    let res = agent.act({ steps: [{ ref: "recordings", action: "select", args: [id] }] });
+    assert.equal(res.ok, true, res.error);
+    const transcript = res.snapshot.components.find((c) => c.ref === "transcript");
+    assert.ok(transcript);
+    assert.ok(transcript.state.total > transcript.state.rows);
+
+    // Scroll transcript to top and back to end via Pane agent actions
+    res = agent.act({ steps: [{ ref: "transcript", action: "scrollTo", args: ["0"] }] });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.snapshot.components.find((c) => c.ref === "transcript").state.offset, 0);
+    assert.match(res.snapshot.screen.join("\n"), /line 1\b/);
+    res = agent.act({ steps: [{ ref: "transcript", action: "scrollToEnd", args: [] }] });
+    assert.equal(res.ok, true, res.error);
+    assert.match(res.snapshot.screen.join("\n"), /line 40\b/);
+
+    // Open Rename dialog via footer button, edit dialog-input (distinct from modal-input), and save via dialog-buttons
+    res = agent.act({ steps: [{ ref: "footer", action: "click", args: ["e"] }] });
+    assert.equal(res.ok, true, res.error);
+    assert.ok(res.snapshot.components.find((c) => c.ref === "modal-input"));
+    assert.ok(res.snapshot.components.find((c) => c.ref === "dialog-input"));
+    res = agent.act({
+      steps: [
+        { ref: "dialog-input", action: "press", args: ["ctrl+u"] },
+        { ref: "dialog-input", action: "type", args: ["Agent Renamed"] },
+        { ref: "dialog-buttons", action: "click", args: ["ok"] },
+      ],
+    });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(readMeta(id, env).title, "Agent Renamed");
+    assert.match(res.snapshot.screen.join("\n"), /Agent Renamed/);
+
+    // Open Actions menu via global key step, pick an action or close via dialog-buttons Cancel
+    res = agent.act({ steps: [{ ref: "", action: "press", args: ["?"] }] });
+    assert.equal(res.ok, true, res.error);
+    assert.ok(res.snapshot.components.find((c) => c.ref === "dialog-options"));
+    res = agent.act({ steps: [{ ref: "dialog-buttons", action: "click", args: ["cancel"] }] });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.snapshot.components.find((c) => c.ref === "modal-pick"), undefined);
   });
 });

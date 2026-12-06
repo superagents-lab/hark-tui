@@ -132,18 +132,21 @@ export const Clickable = definePrimitive({
   name: "clickable",
   state: () => ({}),
   api: () => ({}),
-  agent: (root) => ({
-    state: {},
-    items: root.core.last.map((value) => ({ value, label: root.core.labels.get(value) ?? value })),
-    actions: {
-      press: (args) => {
-        const value = args[0] ?? "";
-        if (!root.core.last.includes(value)) return `no item "${value}"`;
-        root.props.onPress?.(value);
-        return "";
+  agent: (root) => {
+    const values = root.core.drawn.length ? root.core.drawn : root.core.last;
+    return {
+      state: {},
+      items: values.map((value) => ({ value, label: root.core.labels.get(value) ?? value })),
+      actions: {
+        click: (args) => {
+          const value = args[0] ?? "";
+          if (!values.includes(value)) return `no item "${value}"`;
+          root.props.onPress?.(value);
+          return "";
+        },
       },
-    },
-  }),
+    };
+  },
   slots: (slot, Root) => {
     const Spot = slot("spot", {
       press: (spot) => spot.props.onPress?.(spot.value),
@@ -194,7 +197,7 @@ export const Buttons = definePrimitive({
     state: {},
     items: root.api.items().map(({ value, label }) => ({ value, label })),
     actions: {
-      press: (args) => {
+      click: (args) => {
         const value = args[0] ?? "";
         if (!root.api.items().some((item) => item.value === value)) return `no button "${value}"`;
         root.api.press(value);

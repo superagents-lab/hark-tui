@@ -5,6 +5,7 @@
 import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
+import { agentServer } from "tui/agent";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
 import { startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
@@ -85,6 +86,9 @@ function elapsedMs(r, now = Date.now()) {
 }
 
 const RECORDING_PHASES = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
+
+/** MCP agent bridge (`hark mcp`): lets AI agents inspect (`snapshot`) and drive (`act`) a running hark. */
+export const harkAgent = () => agentServer({ name: "hark", allow: () => true });
 
 /**
  * Opens on the recordings list, or straight into a recording with `start` (and
@@ -941,6 +945,7 @@ export async function runTui(options = {}) {
   const signals = ["SIGTERM", "SIGHUP"];
   const before = new Map(signals.map((name) => [name, new Set(process.listeners(name))]));
   refreshLibrary();
+  const agent = options.agent === false ? undefined : (options.agent ?? (options.runApp ? undefined : harkAgent()));
   app = (options.runApp || runApp)({
     view: (frame) => {
       ui.now = Date.now();
@@ -949,6 +954,7 @@ export async function runTui(options = {}) {
     keys: (key) => handleKey(key),
     mouse: true,
     theme: colors.theme,
+    ...(agent ? { agent } : {}),
   });
   for (const name of signals) {
     for (const listener of process.listeners(name)) if (!before.get(name).has(listener)) process.off(name, listener);

@@ -479,7 +479,10 @@ function drawLibrary(frame, state, ink, h) {
     text(frame, 1, list.y + 1, "No recordings yet.", ink.dim);
     drawSpans(frame, 1, list.y + 2, [span("Press", ink.dim), span(" n ", ink.brand), span("to transcribe this Mac's audio, or start with", ink.dim), span(" hark start", ink.brand), span(".", ink.dim)], list);
   } else {
-    const items = lib.sessions.map((s) => ({ value: s.id, label: shortDate(s.startedAt || s.createdAt) }));
+    const items = lib.sessions.map((s) => ({
+      value: s.id,
+      label: `${shortDate(s.startedAt || s.createdAt)}  ${sanitize(s.title || s.preview || "(empty)")}`,
+    }));
     const selected = lib.sessions[lib.selected]?.id ?? "";
     Listbox.Root(frame, { id: "recordings", label: "Recordings", items, highlighted: selected, value: "", onHighlight: h.highlightSession, onValueChange: h.openSession }, (root) =>
       Listbox.Content(root, list, (content) => {
@@ -529,7 +532,7 @@ function drawModal(frame, modal, ink, h) {
       : [{ value: "ok", label: "Yes", key: "y", primary: true }, { value: "cancel", label: "No", key: "n" }];
   const hint = modal.kind === "input" ? "enter · esc" : modal.kind === "pick" ? "↑↓ enter · esc" : "y · n";
 
-  Dialog.Root(frame, { id: `dialog-${modal.kind}`, label: modal.title, open: true, title: truncate(modal.title, boxW - 4), onOpenChange: (open) => !open && h.modalDone(null) }, (root) =>
+  Dialog.Root(frame, { id: `modal-${modal.kind}`, label: modal.title, open: true, title: truncate(modal.title, boxW - 4), onOpenChange: (open) => !open && h.modalDone(null) }, (root) =>
     Dialog.Content(root, rect, (content) => {
       const box = { ...content.rect, x: content.rect.x + 1, columns: content.rect.columns - 2 };
       let y = box.y;
