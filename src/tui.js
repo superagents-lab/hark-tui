@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
-import { listLocales, startCapture } from "./capture.js";
+import { listLocales, resolveEngine, startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
 import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
 import {
@@ -100,6 +100,14 @@ export const harkAgent = () => agentServer({ name: "hark", allow: () => true });
 export async function runTui(options = {}) {
   const env = options.env || process.env;
   const config = loadConfig(env);
+  // Which speech engine records: Apple's on-device recognizer, or Cohere Transcribe.
+  let engine = "apple";
+  let engineProblem = "";
+  try {
+    engine = resolveEngine(options.engine, config, env);
+  } catch (err) {
+    engineProblem = err.message;
+  }
   const cmd = harkCommand({ entry: options.entry, env });
 
   let dark = options.theme === "light" ? false : options.theme === "dark" ? true : await detectDark();
@@ -263,7 +271,7 @@ export async function runTui(options = {}) {
 
   // What speech recognition supports here, asked once in the background for the language list.
   let locales = null;
-  listLocales({ env }).then((found) => {
+  listLocales({ env, engine }).then((found) => {
     locales = found;
     if (ui.modal?.kind === "record") {
       ui.modal.languages = languageItems(ui.modal.locale);
@@ -309,7 +317,8 @@ export async function runTui(options = {}) {
     };
     rec = r;
     if (!recorded.includes(r.id)) recorded.push(r.id);
-    r.capture = startCapture({ locale, source, file, realtime, env });
+    if (engine !== "apple") writer.updateMeta({ engine });
+    r.capture = startCapture({ locale, source, file, realtime, env, engine, config });
     r.capture.emitter.on("event", (event) => onCaptureEvent(r, event));
     r.capture.emitter.on("exit", (code, stderr) => onCaptureExit(r, code, stderr));
     showSession(r.id);
@@ -415,10 +424,11 @@ export async function runTui(options = {}) {
     r.stopping = new Promise((resolve) => (r.stopped = resolve));
     r.phase = "stopping";
     r.capture.stop();
+    // Cohere may still be transcribing the last utterances (or waiting out its rate limit).
     r.killTimer = setTimeout(() => {
       r.capture.kill();
       setTimeout(() => endRecording(r), 2000).unref();
-    }, 8000);
+    }, engine === "cohere" ? 30_000 : 8000);
     schedule();
     return r.stopping;
   }
@@ -1014,6 +1024,7 @@ export async function runTui(options = {}) {
     const started = tryStart({ continueId: options.continueId, locale: options.locale, source: options.source, file: options.file, realtime: options.realtime, title: options.title });
     if (!started) showLibrary();
   }
+  if (engineProblem) setNotice(`${engineProblem}. Using Apple's recognizer.`, true);
   if (!control && options.control !== false) setNotice("Another hark is open: `hark stop`, `hark pause` and `hark record` go to that one.", true);
   schedule();
   if (options.onApp) options.onApp(app, { quit: () => quit({ ask: false }) });

@@ -4,7 +4,8 @@ import { readFileSync, existsSync, watchFile } from "node:fs";
 import { release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findCaptureBinary, platformProblem } from "../src/capture.js";
+import { findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
+import { cohereSettings } from "../src/engines/cohere.js";
 import { sendControl } from "../src/control.js";
 import { NOTES_EXAMPLE } from "../src/notes.js";
 import { findSegment, isClosed, segmentInfo, segmentLines } from "../src/segments.js";
@@ -73,6 +74,8 @@ Recording options (start, record):
   --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: the last one used, else en-US)
   --mic               Listen to the microphone instead of this Mac's audio
   --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
+  --engine <name>     apple (default: on this Mac, word by word) or cohere (Cohere Transcribe:
+                      a line per utterance, needs COHERE_API_KEY; see the README)
   --title <text>      Session title
   --theme dark|light  (start only)
 
@@ -388,7 +391,19 @@ function cmdDoctor() {
       checks.push([false, "speech recognition", (listed.stderr || "could not query").trim()]);
     }
   }
-  const notesCommand = loadConfig().notes.command;
+  const config = loadConfig();
+  let engine = "apple";
+  try {
+    engine = resolveEngine(null, config);
+  } catch (err) {
+    checks.push([false, "speech engine", err.message]);
+  }
+  if (engine === "cohere") {
+    const c = cohereSettings(config);
+    const keyed = Boolean(c.apiKey) || !c.url.includes("api.cohere.com");
+    checks.push([keyed, "speech engine", keyed ? `cohere: ${c.model} at ${c.url}, ${c.requestsPerMinute} requests/min` : "cohere, but COHERE_API_KEY isn't set"]);
+  } else checks.push([true, "speech engine", "apple (on this Mac). `--engine cohere` or engine: \"cohere\" in the settings switches"]);
+  const notesCommand = config.notes.command;
   if (notesCommand) {
     const bin = notesCommand.trim().split(/\s+/)[0];
     const found = spawnSync("/bin/sh", ["-c", `command -v ${JSON.stringify(bin)}`], { encoding: "utf8" });
@@ -419,6 +434,7 @@ async function cmdOpen(args, { start }) {
     source: args.mic ? "mic" : "",
     file: args.file ? resolve(args.file) : null,
     realtime: Boolean(args.realtime),
+    engine: args.engine,
     title: args.title,
     theme: args.theme,
     entry: entryPath,
@@ -437,7 +453,7 @@ async function main() {
   if (args.version) return console.log(pkg.version);
   if (args.help) return printHelp();
   // Recording options without a command (`hark --locale en-US`) mean start.
-  const startFlags = ["locale", "mic", "file", "title", "continue", "realtime"].some((k) => args[k] != null);
+  const startFlags = ["locale", "mic", "file", "title", "continue", "realtime", "engine"].some((k) => args[k] != null);
   const command = args._[0] || (startFlags ? "start" : "open");
   switch (command) {
     case "open":

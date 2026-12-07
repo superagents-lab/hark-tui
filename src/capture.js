@@ -4,6 +4,7 @@ import { chmodSync, existsSync, statSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { COHERE_LOCALES, cohereSettings, createCohereTranscriber } from "./engines/cohere.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -27,8 +28,18 @@ export function findCaptureBinary(env = process.env) {
   return null;
 }
 
+/** The speech engines hark can use. "apple" (default) runs on this Mac; "cohere" sends audio to Cohere Transcribe. */
+export const ENGINES = ["apple", "cohere"];
+
+export function resolveEngine(requested, config = {}, env = process.env) {
+  const engine = String(requested || env.HARK_ENGINE || config.engine || "apple").toLowerCase();
+  if (!ENGINES.includes(engine)) throw new Error(`unknown engine "${engine}" (use ${ENGINES.join(" or ")})`);
+  return engine;
+}
+
 /** The languages the helper can transcribe, and those whose speech model is already on this Mac. */
-export function listLocales({ env = process.env, binary = findCaptureBinary(env), timeoutMs = 30_000 } = {}) {
+export function listLocales({ env = process.env, binary = findCaptureBinary(env), timeoutMs = 30_000, engine = "apple" } = {}) {
+  if (engine === "cohere") return Promise.resolve({ supported: COHERE_LOCALES, installed: COHERE_LOCALES });
   if (!binary) return Promise.reject(new Error("the hark-capture helper is missing"));
   return new Promise((resolvePromise, reject) => {
     const child = spawn(binary, ["locales"], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -82,7 +93,8 @@ export function splitEvents(buffer) {
  * Start capturing. Emits "event" for every helper event and "exit" with the exit code.
  * Returns { emitter, pause(), resume(), stop() }.
  */
-export function startCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env) } = {}) {
+export function startCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env), engine = "apple", config = {}, fetchImpl } = {}) {
+  if (engine === "cohere") return startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl });
   const emitter = new EventEmitter();
   if (!binary) {
     queueMicrotask(() => {
@@ -123,5 +135,80 @@ export function startCapture({ locale, source = "system", file = null, realtime 
     resume: () => send("resume"),
     stop: () => send("stop"),
     kill: () => child.kill("SIGKILL"),
+  };
+}
+
+/**
+ * The Cohere engine: hark-capture records as usual but skips Apple's recognizer
+ * (`--engine raw`) and writes 16 kHz audio to fd 3; Cohere transcribes it utterance by
+ * utterance. Status, level and pause/resume work as with the Apple engine.
+ */
+function startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl }) {
+  const settings = cohereSettings(config, env);
+  const emitter = new EventEmitter();
+  const fail = (code, message) => {
+    queueMicrotask(() => {
+      emitter.emit("event", { type: "error", code, message });
+      emitter.emit("exit", 1);
+    });
+    return { emitter, pause() {}, resume() {}, stop() {}, kill() {} };
+  };
+  if (!binary) return fail("missing_helper", "The hark-capture helper is missing. Reinstall hark-tui, or run `npm run build:native` in a source checkout.");
+  if (!settings.apiKey && settings.url.includes("api.cohere.com")) {
+    return fail("cohere_no_key", "The Cohere engine needs an API key: set COHERE_API_KEY (a free trial key works), or cohere.apiKey in hark's settings.");
+  }
+  const transcriber = createCohereTranscriber({ locale, settings, fetchImpl });
+  transcriber.emitter.on("event", (event) => emitter.emit("event", event));
+
+  const args = file ? ["file", file, ...(realtime ? ["--realtime"] : [])] : ["listen", "--source", source];
+  if (locale) args.push("--locale", locale);
+  args.push("--engine", "raw");
+  const child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe", "pipe"], env });
+  let buffer = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    const [events, rest] = splitEvents(buffer + chunk);
+    buffer = rest;
+    for (const event of events) {
+      if (event.type === "status" && event.state === "listening") Object.assign(event, { engine: "cohere", model: settings.model, language: transcriber.language });
+      // The helper's "stopped" means the audio ended; the last lines may still be on their way.
+      if (event.type === "status" && event.state === "stopped") continue;
+      emitter.emit("event", event);
+    }
+  });
+  child.stdio[3].on("data", (chunk) => transcriber.push(chunk));
+  child.stdio[3].on("error", () => {});
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr = (stderr + chunk).slice(-4000);
+  });
+  child.on("error", (err) => {
+    emitter.emit("event", { type: "error", code: "spawn_failed", message: `Could not start hark-capture: ${err.message}` });
+  });
+  let exited = false;
+  child.on("close", (code, signal) => {
+    if (exited) return;
+    exited = true;
+    transcriber.end().then((stats) => {
+      emitter.emit("event", { type: "status", state: "stopped", engine: "cohere", requests: stats.requests, segments: stats.segments });
+      emitter.emit("exit", code ?? (signal ? 1 : 0), stderr);
+    });
+  });
+  child.stdin.on("error", () => {});
+  const send = (line) => {
+    if (child.stdin.writable) child.stdin.write(line + "\n");
+  };
+  return {
+    emitter,
+    pid: child.pid,
+    transcriber,
+    pause: () => send("pause"),
+    resume: () => send("resume"),
+    stop: () => send("stop"),
+    kill: () => {
+      transcriber.abort();
+      child.kill("SIGKILL");
+    },
   };
 }

@@ -4,8 +4,8 @@ import Speech
 
 // hark-capture: system audio (or mic, or a file) → Apple SpeechAnalyzer → JSON lines.
 //
-//   hark-capture listen [--locale en-US] [--source system|mic]
-//   hark-capture file <path> [--locale en-US] [--realtime]
+//   hark-capture listen [--locale en-US] [--source system|mic] [--engine apple|raw]
+//   hark-capture file <path> [--locale en-US] [--realtime] [--engine apple|raw]
 //   hark-capture locales
 //   hark-capture prepare [--locale en-US]
 //
@@ -20,6 +20,10 @@ import Speech
 //   {"type":"error","code":…,"message":…}
 // startMs/endMs count audio from `startedAt` (status listening, epoch ms). Paused
 // time is fed as silence, so audio time stays in step with the clock.
+//
+// `--engine raw` skips Apple's recognizer: the audio (16 kHz mono signed 16-bit
+// little-endian, paused time as silence) goes to file descriptor 3 for another speech
+// engine, and stdout carries only status, level and error events.
 
 let version = "0.1.0"
 
@@ -29,6 +33,7 @@ struct Options {
     var source = "system"
     var path: String?
     var realtime = false
+    var engine = "apple"
 }
 
 func parse(_ args: [String]) -> Options {
@@ -43,6 +48,7 @@ func parse(_ args: [String]) -> Options {
         case "--locale": options.locale = rest.popFirst() ?? options.locale
         case "--source": options.source = rest.popFirst() ?? options.source
         case "--realtime": options.realtime = true
+        case "--engine": options.engine = rest.popFirst() ?? options.engine
         case "--version":
             print(version)
             exit(0)
@@ -196,6 +202,52 @@ func transcribe(_ options: Options, source: AudioSource) async throws {
     Output.status("stopped", ["audioMs": Int(Double(pipeline.deliveredFrames) / format.sampleRate * 1000)])
 }
 
+/// `--engine raw`: capture as usual, but write the audio to fd 3 instead of transcribing it.
+func streamRaw(_ options: Options, source: AudioSource) async throws {
+    let sourceName = options.command == "file" ? "file" : options.source
+    Output.status("preparing", ["locale": options.locale, "engine": "raw"])
+    guard fcntl(3, F_GETFD) != -1 else {
+        throw CaptureError(code: "usage", message: "--engine raw writes audio to file descriptor 3, which isn't open.")
+    }
+    // Whoever reads fd 3 may go away; a write should fail, not kill the process.
+    signal(SIGPIPE, SIG_IGN)
+    guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true) else {
+        throw CaptureError(code: "no_format", message: "Could not make a 16 kHz audio format.")
+    }
+    let pipeline = AudioPipeline(target: format)
+    let session = Session(source: source, pipeline: pipeline)
+    let out = FileHandle(fileDescriptor: 3, closeOnDealloc: false)
+    let writer = Task.detached {
+        while let buffer = await pipeline.queue.pop() {
+            guard let samples = buffer.int16ChannelData, buffer.frameLength > 0 else { continue }
+            let data = Data(bytes: samples[0], count: Int(buffer.frameLength) * MemoryLayout<Int16>.size)
+            do {
+                try out.write(contentsOf: data)
+            } catch {
+                Output.debug("fd 3 closed: \(error)")
+                session.requestStop()
+                break
+            }
+        }
+        try? out.close()
+    }
+
+    installStopHandlers(session, stopOnStdinEOF: options.command == "listen")
+    if let file = source as? FileSource { file.onEnd = { session.requestStop() } }
+    Output.status("starting", ["source": sourceName])
+    try await startOffMain(source, pipeline)
+    Output.status("listening", [
+        "locale": options.locale,
+        "source": sourceName,
+        "startedAt": Output.nowMs(),
+        "version": version,
+        "engine": "raw",
+    ])
+    await session.waitForStop()
+    _ = await writer.value
+    Output.status("stopped", ["audioMs": Int(Double(pipeline.deliveredFrames) / format.sampleRate * 1000)])
+}
+
 func startOffMain(_ source: AudioSource, _ pipeline: AudioPipeline) async throws {
     let box = UncheckedBox(source)
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -263,12 +315,21 @@ struct HarkCapture {
             switch options.command {
             case "listen":
                 let source: AudioSource = options.source == "mic" ? MicrophoneSource() : SystemAudioSource()
-                try await transcribe(options, source: source)
+                if options.engine == "raw" {
+                    try await streamRaw(options, source: source)
+                } else {
+                    try await transcribe(options, source: source)
+                }
             case "file":
                 guard let path = options.path else {
                     throw CaptureError(code: "usage", message: "Usage: hark-capture file <path> [--locale en-US] [--realtime]")
                 }
-                try await transcribe(options, source: FileSource(path: path, realtime: options.realtime))
+                let source = FileSource(path: path, realtime: options.realtime)
+                if options.engine == "raw" {
+                    try await streamRaw(options, source: source)
+                } else {
+                    try await transcribe(options, source: source)
+                }
             case "locales":
                 let supported = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }.sorted()
                 let installed = await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) }.sorted()
