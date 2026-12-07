@@ -379,7 +379,7 @@ export function readPosts(id, env = process.env) {
   return readJsonl(join(sessionDir(id, env), "posts.jsonl"));
 }
 
-// recap: notes on one segment · overview: the meeting so far (only the newest is shown)
+// recap: notes on one segment · overview: the meeting so far, written by earlier versions (not shown)
 // summary: notes on the whole meeting · answer, translation: replies to a request
 export const SECTIONS = ["recap", "overview", "summary", "answer", "translation", "action-items", "note"];
 

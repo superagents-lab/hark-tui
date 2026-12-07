@@ -10,8 +10,8 @@ hark doesn't summarize or translate anything itself. Your agents do, in two ways
 
 - **Automatic notes**: as the meeting goes, hark cuts the transcript into segments of a minute or
   two. When a segment ends, a headless agent command you choose (say, Claude Haiku) writes its notes
-  in your language, and keeps an overview of the meeting so far. When you stop, it writes the
-  meeting notes. For a meeting in another language, that's a translation and a summary in one.
+  in your language. When you stop, it writes the meeting notes. For a meeting in another language,
+  that's a translation and a summary in one.
 - **Questions**: pick a segment and press `a` (or `t` for a translation), and hark hands the request
   to the agent you're talking to in the next pane, which reads that segment and posts its answer
   under it.
@@ -119,11 +119,12 @@ Set a headless agent command in `~/.hark/config.json`:
 ```
 
 Press `m` (or run `hark notes on`) and, for each finished segment, hark runs the command once: the
-segment's transcript (with the previous segment's notes and the overview, for context) on stdin, the
-instructions as its last argument. What it prints becomes the segment's notes. Every three segments
-it refreshes the overview from the notes, and when the recording stops it writes the meeting notes.
-Each run is small and independent, so a long meeting doesn't make it slower. With `"auto": true`,
-notes start with every recording.
+segment's transcript (with the notes on the segments before it, for context) on stdin, the
+instructions as its last argument. What it prints becomes the segment's notes. Each of these runs is
+small, so a long meeting doesn't make them slower. When the recording stops, one more run reads the
+whole transcript, with the segments' notes as an outline, and writes the meeting notes; their first
+heading becomes the recording's title, unless you named it. With `"auto": true`, notes start with
+every recording.
 
 Notes come a little after each segment ends: they're notes, not subtitles. Use a fast, cheap model,
 and **give the command no tools** (`--tools ""` for Claude Code): it reads what other people said, and
@@ -167,9 +168,8 @@ Reading and changing sessions works on the files, whether or not hark is open. R
 hark's screen, so `record`, `continue`, `pause`, `resume` and `stop` go to the open hark over a local
 socket. If hark isn't open, an agent in Rex can open it beside itself: `rex split -- hark start`.
 
-Post sections are `recap` (one segment's notes), `overview` (the meeting so far; hark shows the
-newest), `summary`, `answer`, `translation`, `action-items` and `note`. With `--segment`, a post
-shows under that segment.
+Post sections are `recap` (one segment's notes), `summary`, `answer`, `translation`, `action-items`
+and `note`. With `--segment`, a post shows under that segment.
 
 ## Files
 

@@ -65,7 +65,7 @@ export function buildPanePrompt(task, { sessionId, cmd = "hark", question = "", 
     : `Read the transcript with \`${cmd} transcript --session ${sessionId}\``;
   return [
     `[hark] ${taskSentence(task, { question, translateTo, segment })}`,
-    `${read} (on-device speech recognition, so expect some misheard words).`,
+    `${read}. It comes from on-device speech recognition, so it has misheard words, often names, tickers and numbers: work out from the context what was meant and use the right term, without pointing out the corrections.`,
     `Reply in ${replyLanguage}, in Markdown, and post the result back to hark by piping it to \`${cmd} post --session ${sessionId}${seg} --section ${section} --from <your name>\`.`,
   ].join(" ");
 }

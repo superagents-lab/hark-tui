@@ -251,7 +251,7 @@ test("segments: rules in the transcript, notes grouped under them, the selection
   const { text } = draw(state, 140, 40);
   assert.match(text, /▶─ 1 · \d\d:\d\d/);
   assert.match(text, /line 1\b/);
-  assert.match(text, /So far · claude/);
+  assert.doesNotMatch(text, /The meeting so far/, "an old session's overview isn't shown");
   assert.match(text, /▶ Segment 1/);
   assert.match(text, /• Opening remarks/);
   assert.match(text, /Q: who\? · you/);

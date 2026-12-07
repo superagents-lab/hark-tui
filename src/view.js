@@ -105,7 +105,6 @@ export function transcriptRows(lines, draft, width, ink, { runs = [], segments =
 
 const SECTION_TITLES = {
   recap: "Notes",
-  overview: "So far",
   summary: "Summary",
   answer: "Answer",
   translation: "Translation",
@@ -130,7 +129,7 @@ export function markdownRows(frame, source, width) {
 }
 
 /**
- * Rows for the agent panel: the newest overview pinned on top, then one block per segment
+ * Rows for the agent panel: one block per segment
  * that has notes or answers (in the order they arrived), and posts about the whole meeting
  * on their own. `rows.segStart[id]` is where segment id's block starts, `rows.segOf[i]` the
  * segment of row i, and `rows.lastStart` where the newest block starts.
@@ -153,12 +152,6 @@ export function postRows(frame, posts, pending, width, ink, { segments = [], sel
 
   if (notesError) rows.push([span(truncate(`✕ notes: ${sanitize(notesError)}`, width), ink.error)], []);
 
-  const overview = posts.filter((p) => p.section === "overview").at(-1);
-  if (overview) {
-    rows.push(header(overview));
-    body(overview.text);
-  }
-
   const blocks = [];
   const segBlocks = new Map();
   const segBlock = (id) => {
@@ -170,7 +163,7 @@ export function postRows(frame, posts, pending, width, ink, { segments = [], sel
     return segBlocks.get(id);
   };
   for (const post of posts) {
-    if (post.section === "overview") continue;
+    if (post.section === "overview") continue; // written by earlier versions; not shown
     if (post.segment != null) segBlock(post.segment).posts.push(post);
     else blocks.push({ post });
   }
