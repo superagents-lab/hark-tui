@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
-import { startCapture } from "./capture.js";
+import { listLocales, startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
 import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
 import {
@@ -28,7 +28,9 @@ import {
   runsOf,
   sessionDir,
   setCurrent,
-  systemLocale,
+  defaultLocale as lastLocale,
+  localeLabel,
+  recentLocales,
 } from "./store.js";
 import { findSegment, segmentLines } from "./segments.js";
 import { palette } from "./theme.js";
@@ -254,9 +256,14 @@ export async function runTui(options = {}) {
 
   // ---- Recording ----
 
+  /** The language a new recording listens for: the last one picked, else config's, else English. */
   function defaultLocale() {
-    return options.locale || config.locale || listSessions(env).find((s) => s.locale)?.locale || systemLocale();
+    return lastLocale(config, env);
   }
+
+  // What speech recognition supports here, asked once in the background for the language list.
+  let locales = null;
+  listLocales({ env }).then((found) => (locales = found), () => {});
 
   /** Start a new session, or continue `continueId`. Throws if one is already recording. */
   function startRecording({ continueId = null, locale = "", source = "", file = null, realtime = false, title = "" } = {}) {
@@ -419,18 +426,41 @@ export async function runTui(options = {}) {
     }
   }
 
-  function chooseNewRecording() {
-    const locale = defaultLocale();
+  /** Pick what to record, and the language it's in: the last one picked unless you change it. */
+  function chooseNewRecording(locale = defaultLocale(), selected = 0) {
     ui.modal = {
       kind: "pick",
       title: "New recording",
-      subtitle: `Language: ${locale}. To change it, start with \`hark start --locale <tag>\` or set "locale" in ${configPath(env)}.`,
+      subtitle: "The language is the one spoken in the meeting: speech recognition listens for it.",
       options: [
         { label: "This Mac's audio", hint: "calls, videos, anything playing", value: "system" },
         { label: "Microphone", hint: "a conversation in the room", value: "mic" },
+        { label: `Language: ${localeLabel(locale)}`, hint: "change", value: "language" },
       ],
-      selected: 0,
-      onDone: (source) => source && tryStart({ source, locale }),
+      selected,
+      onDone: (value) => {
+        if (value === "language") chooseLanguage(locale, (picked) => chooseNewRecording(picked || locale, 0));
+        else if (value) tryStart({ source: value, locale });
+      },
+    };
+    schedule();
+  }
+
+  /** The languages speech recognition supports here, the ones used before first. */
+  function chooseLanguage(current, done) {
+    const recent = recentLocales(env);
+    const supported = locales?.supported?.length ? locales.supported : [];
+    const installed = new Set(locales?.installed || []);
+    const rest = supported.filter((tag) => !recent.includes(tag)).sort((a, b) => localeLabel(a).localeCompare(localeLabel(b)));
+    const tags = [...new Set([...recent, current, ...rest])];
+    const hint = (tag) => (locales && !installed.has(tag) ? `${tag} · downloads on first use` : tag);
+    ui.modal = {
+      kind: "pick",
+      title: "Language of the meeting",
+      subtitle: locales ? "" : "Still asking which languages this Mac supports; these are the ones you used.",
+      options: tags.map((tag) => ({ label: localeLabel(tag), hint: hint(tag), value: tag })),
+      selected: Math.max(0, tags.indexOf(current)),
+      onDone: done,
     };
     schedule();
   }

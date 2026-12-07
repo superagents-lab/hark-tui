@@ -164,6 +164,45 @@ test("records with the helper: lines arrive, space pauses, x stops", async () =>
   }
 });
 
+test("a new recording listens for English, or the language picked last time", async () => {
+  const env = { PATH: process.env.PATH, ...freshEnv(), HARK_CAPTURE: join(import.meta.dirname, "fixtures", "fake-capture.mjs") };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (check) => {
+    for (let i = 0; i < 100 && !check(); i++) await wait(20);
+  };
+  const { app, text, quit } = await open(env);
+  try {
+    await wait(200); // the helper's list of languages
+    app.press("n");
+    assert.match(text(), /Language: English \(United States\)/);
+    // Down to the language row, and into the list: the current one first, then the rest.
+    app.press("down");
+    app.press("down");
+    app.press("enter");
+    assert.match(text(), /Language of the meeting/);
+    assert.match(text(), /Chinese \(China\) +zh-CN · downloads on first use/);
+    app.press("down");
+    app.press("enter");
+    assert.match(text(), /New recording/);
+    assert.match(text(), /Language: Chinese \(China\)/);
+    // Back on the first row, this Mac's audio.
+    app.press("enter");
+    await until(() => /● REC/.test(text()));
+    assert.match(text(), /● REC [\d:]+ +zh-CN · system audio/);
+    app.press("x");
+    app.press("y");
+    await until(() => /■ /.test(text()));
+    app.press("escape");
+    // The next one starts in the language picked last time.
+    app.press("n");
+    assert.match(text(), /Language: Chinese \(China\)/);
+    app.press("escape");
+  } finally {
+    const { recorded } = await quit();
+    assert.equal(readMeta(recorded[0], env).locale, "zh-CN");
+  }
+});
+
 test("footer keys are buttons: a click on enter opens the selected recording", async () => {
   const env = freshEnv();
   seed(env, "Weekly sync");

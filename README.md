@@ -51,7 +51,7 @@ speech recognizer. The first time you transcribe a language, macOS downloads its
 ```sh
 hark                          # your recordings: open, continue, rename, delete, or press n
 hark start                    # start recording this Mac's audio right away
-hark start --locale en-US     # the language spoken in the meeting
+hark start --locale zh-CN     # the language spoken in the meeting (default: the last one used)
 hark start --mic              # the microphone instead (a conversation in the room)
 hark start --file call.m4a    # transcribe a recording
 hark start --continue <id>    # record more into an earlier session
@@ -202,8 +202,9 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 }
 ```
 
-- `locale`: the language spoken in meetings. Without it, hark uses your last recording's language,
-  then the system language. `hark locales` lists what this Mac supports.
+- `locale`: the language spoken in your first meeting, before you've picked one; English (`en-US`)
+  without it. After that, a new recording listens for the language of the last one: pick another in
+  the New recording dialog (`n`), or with `--locale`. `hark locales` lists what this Mac supports.
 - `replyLanguage`, `translateTo`: the language for notes and answers, and for translations. Both
   default to your system language.
 - `notes.command`, `notes.auto`: automatic notes, above.

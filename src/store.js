@@ -107,6 +107,35 @@ export function systemLocale() {
   return Intl.DateTimeFormat().resolvedOptions().locale || "en-US";
 }
 
+/** The language meetings are in until someone picks another: most meetings hark hears are in English. */
+export const DEFAULT_LOCALE = "en-US";
+
+/** A locale as people read it: "English (United States)", "Chinese (China)". */
+export function localeLabel(tag) {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language", languageDisplay: "standard" }).of(tag) || tag;
+  } catch {
+    return tag;
+  }
+}
+
+/** The languages earlier recordings listened for, newest first, each once. */
+export function recentLocales(env = process.env) {
+  const dir = sessionsDir(env);
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const id of readdirSync(dir).sort().reverse()) {
+    const locale = readJson(join(dir, id, "meta.json"), {}).locale;
+    if (locale && !out.includes(locale)) out.push(locale);
+  }
+  return out;
+}
+
+/** The language a new recording listens for: the last one picked, else config's, else English. */
+export function defaultLocale(config = {}, env = process.env) {
+  return recentLocales(env)[0] || config.locale || DEFAULT_LOCALE;
+}
+
 // ---------------------------------------------------------------------------
 // Sessions
 

@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  defaultLocale,
+  localeLabel,
+  recentLocales,
   appendPost,
   clearCurrent,
   createSession,
@@ -106,6 +109,16 @@ test("finishing writes transcript.md with posts before the transcript", () => {
   const md = renderMarkdown(meta, readTranscript(writer.id, {}, env), readPosts(writer.id, env));
   assert.ok(md.startsWith("# Weekly"));
   assert.ok(md.indexOf("Short meeting.") < md.indexOf("Hello."));
+});
+
+test("a new recording's language: the last one used, else config's, else English", () => {
+  const env = freshEnv();
+  assert.equal(defaultLocale({}, env), "en-US");
+  assert.equal(defaultLocale({ locale: "ja-JP" }, env), "ja-JP");
+  createSession({ locale: "zh-CN", source: "system" }, env);
+  assert.equal(defaultLocale({ locale: "ja-JP" }, env), "zh-CN", "a language picked for a recording wins");
+  assert.deepEqual(recentLocales(env), ["zh-CN"]);
+  assert.equal(localeLabel("en-US"), "English (United States)");
 });
 
 test("languageName maps locales to names agents understand", () => {

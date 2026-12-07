@@ -27,6 +27,30 @@ export function findCaptureBinary(env = process.env) {
   return null;
 }
 
+/** The languages the helper can transcribe, and those whose speech model is already on this Mac. */
+export function listLocales({ env = process.env, binary = findCaptureBinary(env), timeoutMs = 30_000 } = {}) {
+  if (!binary) return Promise.reject(new Error("the hark-capture helper is missing"));
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(binary, ["locales"], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+    child.stdout.on("data", (d) => (out += d));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      try {
+        const { supported = [], installed = [] } = JSON.parse(out.trim().split("\n").at(-1));
+        resolvePromise({ supported, installed });
+      } catch {
+        reject(new Error("couldn't list the languages speech recognition supports"));
+      }
+    });
+  });
+}
+
 export function platformProblem(platform = process.platform, arch = process.arch, release = null) {
   if (platform !== "darwin") return "hark runs on macOS only: it uses Apple's on-device speech recognition.";
   if (arch !== "arm64") return "hark needs a Mac with Apple silicon.";

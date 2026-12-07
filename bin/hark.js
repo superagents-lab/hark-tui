@@ -29,7 +29,7 @@ import {
   renderMarkdown,
   resolveSession,
   sessionDir,
-  systemLocale,
+  defaultLocale,
 } from "../src/store.js";
 import { duration } from "../src/text.js";
 
@@ -70,7 +70,7 @@ Setup:
   hark rex install | uninstall       Add or remove hark actions in Rex's command palette
 
 Recording options (start, record):
-  --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: config, else last used)
+  --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: the last one used, else en-US)
   --mic               Listen to the microphone instead of this Mac's audio
   --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
   --title <text>      Session title
@@ -376,7 +376,7 @@ function cmdDoctor() {
   const binary = findCaptureBinary();
   checks.push([Boolean(binary), "capture helper", binary || "missing: reinstall hark-tui or run `npm run build:native`"]);
   if (binary && !problem) {
-    const locale = loadConfig().locale || systemLocale();
+    const locale = defaultLocale(loadConfig());
     const listed = spawnSync(binary, ["locales"], { encoding: "utf8", timeout: 30_000 });
     try {
       const { installed, supported } = JSON.parse(listed.stdout.trim().split("\n").at(-1));

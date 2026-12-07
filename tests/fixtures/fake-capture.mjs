@@ -2,10 +2,16 @@
 // A stand-in for hark-capture, for tests on any machine: it says it's listening, sends a
 // draft, a level and two lines, then answers pause, resume and stop on stdin as the helper does.
 const send = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+const args = process.argv.slice(2);
+if (args[0] === "locales") {
+  send({ type: "locales", supported: ["en-US", "ja-JP", "zh-CN"], installed: ["en-US"] });
+  process.exit(0);
+}
+const locale = args[args.indexOf("--locale") + 1] || "en-US";
 const startedAt = Date.now();
 send({ type: "status", state: "starting" });
 setTimeout(() => {
-  send({ type: "status", state: "listening", startedAt, locale: "en-US" });
+  send({ type: "status", state: "listening", startedAt, locale });
   send({ type: "level", db: -20 });
   send({ type: "draft", text: "Revenue gr" });
   send({ type: "final", text: "Revenue grew 12% last quarter.", startMs: 0, endMs: 2000 });
