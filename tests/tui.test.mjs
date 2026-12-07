@@ -174,19 +174,22 @@ test("a new recording listens for English, or the language picked last time", as
   try {
     await wait(200); // the helper's list of languages
     app.press("n");
+    assert.match(text(), /◉ System audio/);
     assert.match(text(), /Language: English \(United States\)/);
-    // Down to the language row, and into the list: the current one first, then the rest.
-    app.press("down");
-    app.press("down");
+    // Tab to the language, open its list, and pick Chinese: the audio choice stays as it was.
+    app.press("tab");
     app.press("enter");
-    assert.match(text(), /Language of the meeting/);
-    assert.match(text(), /Chinese \(China\) +zh-CN · downloads on first use/);
-    app.press("down");
-    app.press("enter");
+    assert.match(text(), /Chinese \(China\)/);
+    // Esc closes the list, not the dialog.
+    app.press("escape");
     assert.match(text(), /New recording/);
-    assert.match(text(), /Language: Chinese \(China\)/);
-    // Back on the first row, this Mac's audio.
     app.press("enter");
+    app.press("down");
+    app.press("enter");
+    assert.match(text(), /Language: Chinese \(China\)/);
+    assert.match(text(), /◉ System audio/);
+    app.press("tab");
+    app.press("enter"); // Start
     await until(() => /● REC/.test(text()));
     assert.match(text(), /● REC [\d:]+ +zh-CN · system audio/);
     app.press("x");

@@ -263,7 +263,13 @@ export async function runTui(options = {}) {
 
   // What speech recognition supports here, asked once in the background for the language list.
   let locales = null;
-  listLocales({ env }).then((found) => (locales = found), () => {});
+  listLocales({ env }).then((found) => {
+    locales = found;
+    if (ui.modal?.kind === "record") {
+      ui.modal.languages = languageItems(ui.modal.locale);
+      schedule();
+    }
+  }, () => {});
 
   /** Start a new session, or continue `continueId`. Throws if one is already recording. */
   function startRecording({ continueId = null, locale = "", source = "", file = null, realtime = false, title = "" } = {}) {
@@ -426,43 +432,31 @@ export async function runTui(options = {}) {
     }
   }
 
-  /** Pick what to record, and the language it's in: the last one picked unless you change it. */
-  function chooseNewRecording(locale = defaultLocale(), selected = 0) {
+  /** New recording: what to record, and the language spoken in it (the last one picked). */
+  function chooseNewRecording() {
+    const locale = defaultLocale();
     ui.modal = {
-      kind: "pick",
+      kind: "record",
       title: "New recording",
-      subtitle: "The language is the one spoken in the meeting: speech recognition listens for it.",
-      options: [
-        { label: "This Mac's audio", hint: "calls, videos, anything playing", value: "system" },
-        { label: "Microphone", hint: "a conversation in the room", value: "mic" },
-        { label: `Language: ${localeLabel(locale)}`, hint: "change", value: "language" },
+      sources: [
+        { value: "system", label: "System audio" },
+        { value: "mic", label: "Microphone" },
       ],
-      selected,
-      onDone: (value) => {
-        if (value === "language") chooseLanguage(locale, (picked) => chooseNewRecording(picked || locale, 0));
-        else if (value) tryStart({ source: value, locale });
-      },
+      source: "system",
+      locale,
+      languages: languageItems(locale),
+      languageOpen: false,
+      onDone: (choice) => choice && tryStart(choice),
     };
     schedule();
   }
 
   /** The languages speech recognition supports here, the ones used before first. */
-  function chooseLanguage(current, done) {
+  function languageItems(current) {
     const recent = recentLocales(env);
-    const supported = locales?.supported?.length ? locales.supported : [];
-    const installed = new Set(locales?.installed || []);
-    const rest = supported.filter((tag) => !recent.includes(tag)).sort((a, b) => localeLabel(a).localeCompare(localeLabel(b)));
+    const rest = (locales?.supported || []).filter((tag) => !recent.includes(tag)).sort((a, b) => localeLabel(a).localeCompare(localeLabel(b)));
     const tags = [...new Set([...recent, current, ...rest])];
-    const hint = (tag) => (locales && !installed.has(tag) ? `${tag} · downloads on first use` : tag);
-    ui.modal = {
-      kind: "pick",
-      title: "Language of the meeting",
-      subtitle: locales ? "" : "Still asking which languages this Mac supports; these are the ones you used.",
-      options: tags.map((tag) => ({ label: localeLabel(tag), hint: hint(tag), value: tag })),
-      selected: Math.max(0, tags.indexOf(current)),
-      onDone: done,
-    };
-    schedule();
+    return tags.map((tag) => ({ value: tag, label: localeLabel(tag) }));
   }
 
   function continueSession(id) {
@@ -798,6 +792,10 @@ export async function runTui(options = {}) {
     },
     modalInput: (value) => {
       if (ui.modal) ui.modal.value = value;
+      schedule();
+    },
+    modalChange: (patch) => {
+      if (ui.modal) Object.assign(ui.modal, patch);
       schedule();
     },
     modalHighlight: (index) => {

@@ -1,7 +1,7 @@
 // What hark draws, from its state: the recordings list, a session (transcript and agent
 // panel), the footer's keys and the dialogs. No I/O: a view is a function of the state, so
 // tests draw any state at any size with tui's test app.
-import { Dialog, Input, Listbox, createMarkdown, drawMeter, scrollIntoView, split, text, truncate, widthOf } from "tui";
+import { Dialog, Input, Listbox, RadioGroup, Select, createMarkdown, drawMeter, scrollIntoView, split, text, truncate, widthOf } from "tui";
 import { clock, duration, sanitize, wrap } from "./text.js";
 import { Buttons, Clickable, Pane, drawSpans, spansWidth } from "./ui.js";
 
@@ -507,6 +507,7 @@ function drawLibrary(frame, state, ink, h) {
 
 /** A dialog over the screen: a question with an input, a list to pick from, or yes and no. */
 function drawModal(frame, modal, ink, h) {
+  if (modal.kind === "record") return drawRecordModal(frame, modal, ink, h);
   const W = frame.rect.columns;
   const H = frame.rect.rows;
   const boxW = Math.min(W - 4, 72);
@@ -580,6 +581,65 @@ function drawModal(frame, modal, ink, h) {
       }, (row) => Buttons.Row(row, { x: box.x, y, columns: box.columns, rows: 1 }));
       const used = buttons.reduce((sum, b) => sum + widthOf(`[ ${b.label} ]`) + 2, 0);
       text(frame, box.x + used + 1, y, hint, ink.dim, box);
+    }),
+  );
+}
+
+/**
+ * New recording: two separate choices, what to record and the language spoken in it, then
+ * Start. Enter on the audio choice starts too, so n then Enter records with the defaults.
+ */
+function drawRecordModal(frame, modal, ink, h) {
+  const W = frame.rect.columns;
+  const H = frame.rect.rows;
+  const boxW = Math.min(W - 4, 48);
+  const sources = modal.sources;
+  const languages = modal.languages;
+  // The language list opens below its field, inside the dialog, which grows to hold it.
+  const listRows = modal.languageOpen ? Math.max(1, Math.min(languages.length, 8, H - sources.length - 10)) : 0;
+  // Inside the border: a heading and the sources, a gap, the language field (and its list), a
+  // gap, the buttons.
+  const boxH = Math.min(H, 2 + 1 + sources.length + 1 + 1 + listRows + 1 + 1);
+  const rect = { x: Math.floor((W - boxW) / 2), y: Math.max(0, Math.floor((H - boxH) / 2)), columns: boxW, rows: boxH };
+  const start = () => h.modalDone({ source: modal.source, locale: modal.locale });
+
+  Dialog.Root(frame, { id: "modal-record", label: modal.title, open: true, title: truncate(modal.title, boxW - 4), onOpenChange: (open) => !open && h.modalDone(null) }, (root) =>
+    Dialog.Content(root, rect, (content) => {
+      const box = { ...content.rect, x: content.rect.x + 1, columns: content.rect.columns - 2 };
+      let y = box.y;
+      text(frame, box.x, y++, "Audio", ink.dim, box);
+      RadioGroup.Root(frame, {
+        id: "record-source",
+        label: "Audio",
+        items: sources,
+        value: modal.source,
+        highlighted: modal.source,
+        onHighlight: (value) => h.modalChange({ source: value }),
+        onValueChange: (value, details) => {
+          h.modalChange({ source: value });
+          if (details.key?.name === "enter") start();
+        },
+      }, (group) => RadioGroup.Content(group, { x: box.x, y, columns: box.columns, rows: sources.length }));
+      y += sources.length + 1;
+      Select.Root(frame, {
+        id: "record-language",
+        label: "Language",
+        items: languages,
+        value: modal.locale,
+        open: Boolean(modal.languageOpen),
+        onOpenChange: (open) => h.modalChange({ languageOpen: open }),
+        onValueChange: (value) => h.modalChange({ locale: value, languageOpen: false }),
+      }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + listRows }));
+      y += 1 + listRows + 1;
+      const buttons = [{ value: "ok", label: "Start", primary: true }, { value: "cancel", label: "Cancel" }];
+      Buttons.Root(frame, {
+        id: "dialog-buttons",
+        label: "Buttons",
+        items: buttons,
+        onPress: (value) => (value === "cancel" ? h.modalDone(null) : start()),
+      }, (row) => Buttons.Row(row, { x: box.x, y, columns: box.columns, rows: 1 }));
+      const used = buttons.reduce((sum, b) => sum + widthOf(`[ ${b.label} ]`) + 2, 0);
+      text(frame, box.x + used + 1, y, "tab · enter · esc", ink.dim, box);
     }),
   );
 }
