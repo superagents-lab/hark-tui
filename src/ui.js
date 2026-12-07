@@ -28,15 +28,22 @@ export const Pane = definePrimitive({
   api: (context, state) => {
     const total = () => context.props().lines?.length ?? 0;
     const most = () => Math.max(0, total() - state.rows);
+    /** Where the view sits while it follows: the end, or the anchor when that's earlier. */
+    const followAt = () => Math.min(most(), Math.max(0, context.props().anchor ?? Infinity));
     /** The first row in view. */
     function offset() {
-      const { offset: given, anchor } = context.props();
-      if (given == null) return Math.min(most(), Math.max(0, anchor ?? Infinity));
+      const given = context.props().offset;
+      if (given == null) return followAt();
       return Math.max(0, Math.min(most(), given));
     }
-    function scrollTo(next) {
+    /**
+     * Scroll to a row. It follows again (null) where following would put it, or with `follow`
+     * (G, End); anywhere else it stays put. Past an anchor, the end isn't where it follows, so
+     * reaching the end there mustn't become null: the view would jump back to the anchor.
+     */
+    function scrollTo(next, { follow = false } = {}) {
       const to = Math.max(0, Math.min(most(), next));
-      context.props().onScroll?.(to >= most() ? null : to);
+      context.props().onScroll?.(follow || to === followAt() ? null : to);
       context.redraw();
       return true;
     }
@@ -51,7 +58,7 @@ export const Pane = definePrimitive({
         if (ch === "j") return scrollTo(offset() + 1);
         if (ch === "k") return scrollTo(offset() - 1);
         if (ch === "g") return scrollTo(0);
-        if (ch === "G") return scrollTo(Infinity);
+        if (ch === "G" || key.name === "end") return scrollTo(Infinity, { follow: true });
         if (!SCROLL_KEYS.has(key.name) && !(key.ctrl && (key.text === "n" || key.text === "p"))) return false;
         const next = scrollByKey(offset(), key, state.rows, total());
         return next === null ? false : scrollTo(next);
@@ -69,7 +76,7 @@ export const Pane = definePrimitive({
         return "";
       },
       scrollToEnd: () => {
-        root.api.scrollTo(Infinity);
+        root.api.scrollTo(Infinity, { follow: true });
         return "";
       },
     },

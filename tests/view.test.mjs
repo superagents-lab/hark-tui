@@ -89,6 +89,26 @@ test("the transcript scrolls with its keys and the wheel, and says where it is",
   assert.equal(app.focused(), "agent/viewport");
 });
 
+test("scrolling down past the newest post's start doesn't jump back to it", () => {
+  const long = Array.from({ length: 30 }, (_, i) => `- point ${i + 1}`).join("\n");
+  const posts = [1, 2].map((n) => ({ n, at: "2026-12-05T10:01:00Z", from: "claude", section: "summary", title: "", text: long }));
+  // A live state, as tui.js keeps it: what the panel reports is where it's drawn next.
+  const state = baseState({ posts });
+  const seen = [];
+  const noop = () => {};
+  const handlers = new Proxy({ scrollPosts: (offset) => { seen.push(offset); state.postScroll = offset; } }, { get: (t, k) => t[k] || noop });
+  const app = createTestApp({ columns: 120, rows: 20, mouse: true, view: (frame) => drawHark(frame, state, palette(true), handlers) });
+  const bottom = () => app.screen().join("\n");
+  // Following, the panel shows the newest post from its start, well above the end. Wheel to
+  // the end: it must stay there, not turn back into "follow" and jump up to the post's start.
+  for (let i = 0; i < 20; i++) app.wheel(110, 5, "down");
+  assert.equal(typeof seen.at(-1), "number", "at the end, past the anchor, the view stays where it was scrolled");
+  assert.match(bottom(), /point 30/);
+  app.press("tab");
+  app.press("G");
+  assert.equal(seen.at(-1), null, "G follows again");
+});
+
 test("agent posts render with a title and Markdown; pending jobs show", () => {
   const posts = [{ n: 1, at: "2026-12-05T10:01:00Z", from: "claude", section: "summary", title: "", text: "## Key points\n- Revenue **+12%**\n- Ship `hark` next week" }];
   const pending = [{ title: "Answer", via: "rex", agent: "claude" }];
