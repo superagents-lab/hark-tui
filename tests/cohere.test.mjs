@@ -163,7 +163,7 @@ test("a worker that can't load, or speaks another protocol, says why", async () 
   await assert.rejects(missing.ready, /Could not start the local model/);
 });
 
-/** A backend that answers from a list (an Error rejects), after `ready`. */
+/** A backend that answers from a list (an Error rejects; an object is the whole answer), after `ready`. */
 function fakeBackend(answers, { ready = Promise.resolve() } = {}) {
   const calls = [];
   return {
@@ -173,11 +173,11 @@ function fakeBackend(answers, { ready = Promise.resolve() } = {}) {
       calls.push({ samples: pcm.length, language, options });
       const next = answers.shift();
       if (next instanceof Error) throw next;
-      return { text: next ?? "" };
+      return typeof next === "object" ? next : { text: next ?? "", stop: "complete" };
     },
   };
 }
-const settings = (over = {}) => ({ ...cohereSettings({}, {}), draftEveryMs: 0, ...over });
+const settings = (over = {}) => ({ ...cohereSettings({}, {}), draftEveryMs: 0, reviseWindowMs: 0, ...over });
 
 test("each utterance becomes a final line, in order, with its audio times", async () => {
   const backend = fakeBackend(["第一句。", "第二句。"]);
@@ -245,6 +245,87 @@ test("drafts re-transcribe the utterance in progress; its line replaces them", a
   const firstWords = shown.findIndex((e) => e.type === "draft" && e.text === "Revenue");
   const line = shown.findIndex((e) => e.type === "final");
   assert.deepEqual(shown.slice(firstWords, line).filter((e) => e.text === "…" || e.text === ""), []);
+});
+
+test("lines are transcribed again in groups, and each line gets its part of the new text", async () => {
+  const backend = fakeBackend(["其实呢，贝明塔有一个，", "就是我跟 male friends。", "其实呢，badminton有一个，就是我跟male friends，"]);
+  const t = createCohereTranscriber({ locale: "zh-CN", settings: settings({ reviseWindowMs: 20_000 }), backend });
+  const events = [];
+  t.emitter.on("event", (e) => events.push(e));
+  await backend.ready;
+  t.push(Buffer.from(join(quiet(300), tone(1500), quiet(800), tone(1500), quiet(300)).buffer));
+  const stats = await t.end();
+  const finals = events.filter((e) => e.type === "final");
+  assert.deepEqual(finals.map((e) => [e.id, e.revising]), [[1, true], [2, true]]);
+  // The second pass heard both lines' audio as one clip.
+  assert.equal(backend.calls.length, 3);
+  assert.ok(backend.calls[2].samples > backend.calls[0].samples + backend.calls[1].samples - 10);
+  const revise = events.find((e) => e.type === "revise");
+  // Line 2 only lost a space: it stays as it was.
+  assert.deepEqual(revise.lines, [{ id: 1, text: "其实呢，badminton有一个，" }]);
+  assert.deepEqual(revise.settled, [1, 2]);
+  assert.equal(stats.revised, 1);
+  // The revision comes after both lines.
+  assert.ok(events.indexOf(revise) > events.indexOf(finals[1]));
+});
+
+test("a group of one line isn't transcribed again, and a pass that loops or stops early is dropped", async () => {
+  const one = fakeBackend(["Just one line."]);
+  const t1 = createCohereTranscriber({ locale: "en-US", settings: settings({ reviseWindowMs: 20_000 }), backend: one });
+  const e1 = [];
+  t1.emitter.on("event", (e) => e1.push(e));
+  await one.ready;
+  t1.push(Buffer.from(join(tone(1500), quiet(800)).buffer));
+  await t1.end();
+  assert.equal(one.calls.length, 1);
+  assert.deepEqual(e1.find((e) => e.type === "revise"), { type: "revise", lines: [], settled: [1] });
+
+  for (const bad of ["嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯嗯", { text: "第一句。第二句", stop: "model_limit" }]) {
+    const backend = fakeBackend(["第一句。", "第二句。", bad]);
+    const t = createCohereTranscriber({ locale: "zh-CN", settings: settings({ reviseWindowMs: 20_000 }), backend });
+    const events = [];
+    t.emitter.on("event", (e) => events.push(e));
+    await backend.ready;
+    t.push(Buffer.from(join(tone(1500), quiet(800)).buffer));
+    await new Promise((r) => setTimeout(r, 5));
+    t.push(Buffer.from(join(tone(1500), quiet(800)).buffer));
+    const stats = await t.end();
+    assert.deepEqual(events.find((e) => e.type === "revise"), { type: "revise", lines: [], settled: [1, 2] });
+    assert.equal(stats.kept, 1);
+  }
+});
+
+test("a second pass that only moves punctuation or case changes nothing", async () => {
+  const backend = fakeBackend(["Right, we're short.", "As in the first days.", "right, we're short, as in the first days,"]);
+  const t = createCohereTranscriber({ locale: "en-US", settings: settings({ reviseWindowMs: 20_000 }), backend });
+  const events = [];
+  t.emitter.on("event", (e) => events.push(e));
+  await backend.ready;
+  t.push(Buffer.from(join(tone(1500), quiet(800)).buffer));
+  await new Promise((r) => setTimeout(r, 5));
+  t.push(Buffer.from(join(tone(1500), quiet(800)).buffer));
+  await t.end();
+  assert.deepEqual(events.find((e) => e.type === "revise"), { type: "revise", lines: [], settled: [1, 2] });
+});
+
+test("a group closes when the next line won't fit in its window, or after a quiet spell", async () => {
+  const backend = fakeBackend(["a one.", "b two.", "c three.", "a one. b two.", "c three. d four.", "d four."]);
+  const t = createCohereTranscriber({ locale: "en-US", settings: settings({ reviseWindowMs: 4000, reviseQuietMs: 2000 }), backend });
+  const events = [];
+  t.emitter.on("event", (e) => events.push(e));
+  await backend.ready;
+  const push = async (pcm) => {
+    t.push(Buffer.from(pcm.buffer));
+    await new Promise((r) => setTimeout(r, 5));
+  };
+  // Lines 1 and 2 fit in 4 s; line 3 doesn't, so 1–2 go as a group.
+  for (let i = 0; i < 3; i++) await push(join(tone(1500), quiet(700)));
+  assert.deepEqual(events.filter((e) => e.type === "revise").map((e) => e.settled), [[1, 2]]);
+  // Line 4, then 2.5 s of quiet: 3–4 go without waiting for more speech.
+  await push(join(tone(1000), quiet(700)));
+  await push(quiet(2500));
+  assert.deepEqual(events.filter((e) => e.type === "revise").map((e) => e.settled), [[1, 2], [3, 4]]);
+  await t.end();
 });
 
 test("a clip that fails leaves a marked line; a model that fails to load is an error", async () => {
