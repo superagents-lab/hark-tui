@@ -223,6 +223,12 @@ test("drafts re-transcribe the utterance in progress; its line replaces them", a
   assert.deepEqual(events.filter((e) => e.type === "final").map((e) => e.text), ["Revenue grew 12% last quarter."]);
   // The drafts were made from growing prefixes of the utterance.
   assert.ok(backend.calls[0].samples < backend.calls[1].samples);
+  // Once there are words, the placeholder doesn't come back over them before the line: audio
+  // keeps arriving while someone talks, and each piece used to reset the draft to "…".
+  const shown = events.filter((e) => e.type === "draft" || e.type === "final");
+  const firstWords = shown.findIndex((e) => e.type === "draft" && e.text === "Revenue");
+  const line = shown.findIndex((e) => e.type === "final");
+  assert.deepEqual(shown.slice(firstWords, line).filter((e) => e.text === "…" || e.text === ""), []);
 });
 
 test("a clip that fails leaves a marked line; a model that fails to load is an error", async () => {

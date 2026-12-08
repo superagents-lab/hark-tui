@@ -64,6 +64,7 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
   let ready = false;
   let drained = null;
   let draftShown = "";
+  let words = ""; // the last draft of the utterance in progress, shown until its line comes
   let status = ""; // shown as the draft while the model loads
   let lastDraftAt = -Infinity;
   let carry = Buffer.alloc(0);
@@ -75,7 +76,9 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
     draftShown = text;
     emit({ type: "draft", text });
   };
-  const idleDraft = () => setDraft(status || (segmenter.speaking || queue.length || busy ? "…" : ""));
+  // The draft line: the model's status while it loads, else the words heard so far, else "…"
+  // while something is still on its way.
+  const idleDraft = () => setDraft(status || words || (segmenter.speaking || queue.length || busy ? "…" : ""));
 
   Promise.resolve(backend.ready).then(
     () => {
@@ -114,9 +117,11 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
       try {
         const text = await run(pcm);
         stats.latencyMs.push(now() - last.closedAt);
+        words = "";
         if (text) emit({ type: "final", text, startMs: first.startMs, endMs: last.endMs });
       } catch (err) {
         if (fatal) break;
+        words = "";
         emit({ type: "final", text: `[couldn't transcribe this part: ${err.message}]`, startMs: first.startMs, endMs: last.endMs, failed: true });
       }
     }
@@ -139,7 +144,10 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
     try {
       const text = await run(part.pcm);
       // Only while that utterance is still open: once it ends, its line replaces the draft.
-      if (segmenter.speaking && !queue.length && text) setDraft(text);
+      if (segmenter.speaking && !queue.length && text) {
+        words = text;
+        setDraft(text);
+      }
     } catch {
       // drafts are optional
     }
