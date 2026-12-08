@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { createTestApp } from "tui";
 import { createAgent } from "tui/agent";
+import { fakeRelease } from "./fixtures/speech-release.mjs";
 import { appendPost, createSession, readMeta } from "../src/store.js";
 import { runTui } from "../src/tui.js";
 
@@ -283,7 +284,7 @@ test("the speech model is picked in the New recording dialog, and remembered", a
     PATH: process.env.PATH,
     ...freshEnv(),
     HARK_CAPTURE: join(import.meta.dirname, "fixtures", "fake-raw-capture.mjs"),
-    HARK_PYTHON: join(import.meta.dirname, "fixtures", "fake-python.mjs"),
+    HARK_SPEECH: join(import.meta.dirname, "fixtures", "fake-speech.mjs"),
     HARK_COHERE_DRAFT_MS: "0",
   };
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -320,75 +321,76 @@ test("the speech model is picked in the New recording dialog, and remembered", a
   }
 });
 
-/** An environment without uv: node's folder and the system's on PATH, and an empty home. */
-function noUvEnv(extra = {}) {
+/** An environment without speech.cpp: node's folder and the system's on PATH, an empty home. */
+function noSpeechEnv(extra = {}) {
   return {
     PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
     HOME: mkdtempSync(join(tmpdir(), "hark-home-")),
     ...freshEnv(),
+    SPEECH_MODEL_DIR: mkdtempSync(join(tmpdir(), "hark-models-")),
     HARK_CAPTURE: join(import.meta.dirname, "fixtures", "fake-raw-capture.mjs"),
-    HARK_UV_INSTALLER: `"${process.execPath}" "${join(import.meta.dirname, "fixtures", "fake-uv-installer.mjs")}"`,
     HARK_COHERE_DRAFT_MS: "0",
     HARK_ENGINE: "cohere-nano",
     ...extra,
   };
 }
 
-test("without uv, the dialog installs it, then records with Cohere", async () => {
-  const env = noUvEnv();
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const until = async (check) => {
-    for (let i = 0; i < 150 && !check(); i++) await wait(20);
-  };
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (check) => {
+  for (let i = 0; i < 150 && !check(); i++) await wait(20);
+};
+
+test("without speech.cpp, the dialog installs it, then records with Cohere", async () => {
+  const release = await fakeRelease();
+  const env = noSpeechEnv(release.env);
   const { app, text, quit } = await open(env);
   try {
     app.press("n");
-    assert.match(text(), /Speech model: Cohere Nano · needs uv/);
-    assert.match(text(), /Installs uv \(astral\.sh\) to ~\/\.local\/bin\./);
-    assert.match(text(), /\[ Install uv & Start \]/);
+    assert.match(text(), /Speech model: Cohere Nano · needs speech\./);
+    assert.match(text(), /Installs speech\.cpp 0\.14\.0 \(6\.5 MB\) to /);
+    assert.match(text(), /\[ Install speech\.cpp & Start \]/);
     app.press("enter");
     await until(() => /第1句/.test(text()) && /■ /.test(text()));
-    assert.ok(existsSync(join(env.HOME, ".local", "bin", "uv")));
+    assert.ok(existsSync(join(env.HARK_HOME, "speech", "0.14.0", "speech")));
     assert.match(text(), /· Cohere Nano/);
     for (let i = 0; i < 3 && !/Recordings/.test(text()); i++) app.press("escape");
-    // uv is there now: the next dialog just starts.
+    // speech.cpp is there now: the next dialog just starts.
     app.press("n");
     assert.match(text(), /\[ Start \]/);
-    assert.doesNotMatch(text(), /needs uv/);
+    assert.doesNotMatch(text(), /needs speech/);
     app.press("escape");
   } finally {
     const { recorded } = await quit();
+    release.close();
     assert.equal(recorded.length, 1);
   }
 });
 
-test("if uv doesn't install, the dialog says why and nothing is recorded", async () => {
-  const env = noUvEnv({ FAKE_UV_FAIL: "1" });
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const until = async (check) => {
-    for (let i = 0; i < 150 && !check(); i++) await wait(20);
-  };
+test("if speech.cpp doesn't install, the dialog says why and nothing is recorded", async () => {
+  const release = await fakeRelease();
+  const env = noSpeechEnv({ ...release.env, HARK_SPEECH_SHA256: "0".repeat(64) });
   const { app, text, quit } = await open(env);
   try {
     app.press("n");
     app.press("enter");
-    await until(() => /uv didn't install/.test(text()));
-    assert.match(text().replace(/[│\s]+/g, " "), /uv didn.t install: ERROR: failed to download/);
+    await until(() => /didn.t install/.test(text()));
+    assert.match(text().replace(/[│\s]+/g, " "), /speech\.cpp didn.t install: the download.s SHA-256 doesn.t match/);
     assert.match(text(), /New recording/);
     app.press("escape");
   } finally {
     const { recorded } = await quit();
+    release.close();
     assert.deepEqual(recorded, []);
   }
 });
 
-test("starting Cohere without uv from outside the dialog records nothing", async () => {
-  const env = noUvEnv();
+test("starting Cohere without speech.cpp from outside the dialog records nothing", async () => {
+  const env = noSpeechEnv();
   let app;
   const exited = runTui({ env, theme: "dark", control: false, start: true, runApp: (options) => (app = createTestApp({ ...options, columns: 120, rows: 30 })) });
   await new Promise((resolve) => setImmediate(resolve));
   app.settle();
-  assert.match(app.screen().join("\n"), /Cohere needs uv/);
+  assert.match(app.screen().join("\n"), /Cohere needs speech\.cpp/);
   app.press("q");
   assert.deepEqual((await exited).recorded, []);
 });

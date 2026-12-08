@@ -3,12 +3,13 @@
 // paste, Unicode widths, screen diffing); this file keeps hark's state and draws it with
 // `drawHark` from view.js.
 import { existsSync, unwatchFile, watchFile } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
-import { cohereNeedsUv, engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
-import { installUv } from "./engines/local.js";
+import { cohereNeedsSpeech, engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
+import { installSpeech, SPEECH, speechDir } from "./engines/local.js";
 import { serveControl } from "./control.js";
 import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
 import {
@@ -294,8 +295,8 @@ export async function runTui(options = {}) {
 
   /** Throws when the speech model can't run here, so nothing is recorded without a transcript. */
   function requireRunner(engine) {
-    if (engineInfo(engine).engine === "cohere" && cohereNeedsUv(config, env)) {
-      throw new Error("Cohere needs uv: pick it in the New recording dialog (n) to install it, or run `brew install uv`.");
+    if (engineInfo(engine).engine === "cohere" && cohereNeedsSpeech(config, env)) {
+      throw new Error("Cohere needs speech.cpp: pick it in the New recording dialog (n) to install it, or run `hark speech install`.");
     }
   }
 
@@ -488,7 +489,9 @@ export async function runTui(options = {}) {
       languages: languageItems(locale, engine),
       languageOpen: false,
       installing: null,
-      // Cancel (or esc) while uv installs stops the installer.
+      // Where Start installs speech.cpp when a Cohere model needs it.
+      installNote: `Installs speech.cpp ${SPEECH.version} (${SPEECH.size}) to ${tildePath(speechDir(env), env)}.`,
+      // Cancel (or esc) while speech.cpp installs stops the download.
       onDone: (choice) => (choice ? tryStart(choice) : modal.installing?.cancel()),
     };
     ui.modal = modal;
@@ -496,15 +499,15 @@ export async function runTui(options = {}) {
   }
 
   /**
-   * "Install uv & Start" in the New recording dialog: install uv, then start as picked. The
-   * dialog stays open meanwhile, showing the installer's last line; Cancel stops it. If it
+   * "Install speech.cpp & Start" in the New recording dialog: install it, then start as picked.
+   * The dialog stays open meanwhile, showing how the download goes; Cancel stops it. If it
    * fails, the dialog says why and nothing is recorded.
    */
-  function installUvAndStart(choice) {
+  function installSpeechAndStart(choice) {
     const modal = ui.modal;
     if (modal?.kind !== "record" || modal.installing) return;
     Object.assign(modal, { installLine: "", installError: "", sourceOpen: false, engineOpen: false, languageOpen: false });
-    const job = installUv({
+    const job = installSpeech({
       env,
       onLine: (line) => {
         modal.installLine = line;
@@ -884,7 +887,7 @@ export async function runTui(options = {}) {
       schedule();
     },
     modalDone,
-    installUv: installUvAndStart,
+    installSpeech: installSpeechAndStart,
   };
 
   /** Every action for where you are, with its key: for when you don't remember the key. */
@@ -1101,4 +1104,10 @@ export async function runTui(options = {}) {
   schedule();
   if (options.onApp) options.onApp(app, { quit: () => quit({ ask: false }) });
   return exited;
+}
+
+/** A path with the home folder shown as ~. */
+function tildePath(path, env = process.env) {
+  const home = env.HOME || homedir();
+  return home && path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
 }

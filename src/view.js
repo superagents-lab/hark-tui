@@ -593,8 +593,8 @@ function drawModal(frame, modal, ink, h) {
 /**
  * New recording: three separate choices, what to record, the speech model and the language
  * spoken, each a field that opens its list below it, then Start. Start has the focus first, so
- * n then Enter records with the defaults; Tab goes to the fields. A model that needs uv turns
- * Start into "Install uv & Start": the dialog stays open while uv installs.
+ * n then Enter records with the defaults; Tab goes to the fields. A model that needs speech.cpp
+ * turns Start into "Install speech.cpp & Start": the dialog stays open while it installs.
  */
 function drawRecordModal(frame, modal, ink, h) {
   const W = frame.rect.columns;
@@ -609,14 +609,14 @@ function drawRecordModal(frame, modal, ink, h) {
   const sourceRows = rowsOf(sources, modal.sourceOpen);
   const engineRows = rowsOf(engines, modal.engineOpen);
   const listRows = rowsOf(languages, modal.languageOpen);
-  // A model that needs uv: Start installs it first, and a line says so (or how it's going).
-  const needsUv = Boolean(engines.find((e) => e.value === modal.engine)?.needsUv);
+  // A model that needs speech.cpp: Start installs it first, and a line says so (or how it's going).
+  const needsSpeech = Boolean(engines.find((e) => e.value === modal.engine)?.needsSpeech);
   const status = modal.installing
-    ? [`Installing uv… ${modal.installLine || ""}`, ink.warn]
+    ? [modal.installLine || "Installing speech.cpp…", ink.warn]
     : modal.installError
       ? [modal.installError, ink.error]
-      : needsUv
-        ? ["Installs uv (astral.sh) to ~/.local/bin.", ink.dim]
+      : needsSpeech
+        ? [modal.installNote || "Installs speech.cpp.", ink.dim]
         : null;
   // Inside the border: each field (and its list) and a gap after it, the status line and a gap,
   // then the buttons.
@@ -629,7 +629,7 @@ function drawRecordModal(frame, modal, ink, h) {
   const choice = { source: modal.source, locale: modal.locale, engine: modal.engine };
   const start = () => {
     if (modal.installing) return;
-    if (needsUv) h.installUv(choice);
+    if (needsSpeech) h.installSpeech(choice);
     else h.modalDone(choice);
   };
   const closed = { sourceOpen: false, engineOpen: false, languageOpen: false };
@@ -674,7 +674,7 @@ function drawRecordModal(frame, modal, ink, h) {
         for (const line of statusLines) text(frame, box.x, y++, truncate(line, box.columns), status[1], box);
         y += 1;
       }
-      const buttons = [{ value: "ok", label: needsUv ? "Install uv & Start" : "Start", primary: true }, { value: "cancel", label: "Cancel" }];
+      const buttons = [{ value: "ok", label: needsSpeech ? "Install speech.cpp & Start" : "Start", primary: true }, { value: "cancel", label: "Cancel" }];
       Buttons.Root(frame, {
         id: "dialog-buttons",
         label: "Buttons",

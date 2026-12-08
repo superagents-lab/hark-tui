@@ -3,10 +3,11 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { engineItems, listLocales, resolveEngine, startCapture } from "../src/capture.js";
 import { cohereLanguage, cohereSettings, createCohereTranscriber, tidyText } from "../src/engines/cohere.js";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
-import { findUv, installUv, modelDownloaded, startWorker, workerCommand } from "../src/engines/local.js";
+import { findSpeech, installSpeech, MODELS, modelDownloaded, speechDir, startWorker, workerCommand } from "../src/engines/local.js";
+import { fakeRelease } from "./fixtures/speech-release.mjs";
 import { Segmenter, wavFile } from "../src/engines/segmenter.js";
 
 const rate = 16000;
@@ -75,9 +76,10 @@ test("CJK text gets full-width punctuation, Latin text keeps its own", () => {
 });
 
 test("settings come from the environment before the config", () => {
-  const s = cohereSettings({ cohere: { draftEveryMs: 500, python: "/py" } }, { HARK_COHERE_MODEL: "m-env" }, { model: "picked" });
+  const s = cohereSettings({ cohere: { draftEveryMs: 500, speech: "/cfg/speech" } }, { HARK_COHERE_MODEL: "m-env" }, { model: "picked" });
   assert.equal(s.model, "m-env");
-  assert.equal(s.python, "/py");
+  assert.equal(s.speech, "/cfg/speech");
+  assert.equal(cohereSettings({ cohere: { speech: "/cfg/speech" } }, { HARK_SPEECH: "/env/speech" }).speech, "/env/speech");
   assert.equal(s.draftEveryMs, 500);
   assert.equal(cohereSettings({}, {}, { model: "picked" }).model, "picked");
   assert.equal(cohereSettings({}, {}).draftEveryMs, 1000);
@@ -92,40 +94,58 @@ test("engines resolve from the flag, then HARK_ENGINE, then the config", () => {
   assert.throws(() => resolveEngine("whisper", {}, {}), /unknown engine/);
 });
 
-test("the speech model menu says when Cohere needs uv", () => {
-  const none = { PATH: "/nonexistent", HOME: "/nonexistent" };
-  const labels = engineItems({}, none).map((e) => e.label);
+/** A HARK_HOME and a speech.cpp model folder of a test's own: nothing installed or fetched. */
+const emptyEnv = (extra = {}) => ({ HARK_HOME: mkdtempSync(joinPath(tmpdir(), "hark-home-")), SPEECH_MODEL_DIR: mkdtempSync(joinPath(tmpdir(), "hark-models-")), ...extra });
+
+test("the speech model menu says when Cohere needs speech.cpp", () => {
+  const env = emptyEnv();
+  const labels = engineItems({}, env).map((e) => e.label);
   assert.equal(labels[0], "Apple");
-  // uv may also be found in ~/.local/bin or Homebrew's folder on this machine.
-  if (!workerCommand("m", { env: none }).cmd) assert.match(labels[1], /needs uv/);
-  assert.doesNotMatch(engineItems({ cohere: { python: "/py" } }, none)[1].label, /needs uv/);
-  assert.doesNotMatch(engineItems({}, { HARK_UV: "/x/uv" })[2].label, /needs uv/);
+  assert.match(labels[1], /needs speech\.cpp/);
+  assert.equal(engineItems({}, env)[1].needsSpeech, true);
+  // A speech you set, or hark's own copy once it's installed.
+  assert.doesNotMatch(engineItems({ cohere: { speech: "/x/speech" } }, env)[1].label, /needs speech/);
+  mkdirSync(speechDir(env), { recursive: true });
+  writeFileSync(joinPath(speechDir(env), "speech"), "");
+  assert.doesNotMatch(engineItems({}, env)[2].label, /needs speech/);
+  assert.equal(findSpeech("", env), joinPath(env.HARK_HOME, "speech", "0.14.0", "speech"));
 });
 
-test("the worker runs through uv with mlx-audio, or the Python you name", () => {
-  const uv = workerCommand("mlx-community/x", { env: { HARK_UV: "/bin/uv" } });
-  assert.equal(uv.cmd, "/bin/uv");
-  assert.deepEqual(uv.args.slice(0, 7), ["run", "--quiet", "--no-project", "--python", "3.12", "--with", "mlx-audio==0.6.10"]);
-  assert.match(uv.args.at(-2), /cohere_worker\.py$/);
-  assert.equal(uv.args.at(-1), "mlx-community/x");
-  assert.deepEqual(workerCommand("m", { python: "/py" }).args.slice(0, 1), ["-I"]);
+test("the worker is `speech worker <model>`, or says speech.cpp is missing", () => {
+  assert.deepEqual(workerCommand("cohere-transcribe-2.0", { speech: "/x/speech" }), { cmd: "/x/speech", args: ["worker", "cohere-transcribe-2.0"] });
+  assert.match(workerCommand("cohere-transcribe-2.0", { env: emptyEnv() }).problem, /need speech\.cpp.*hark speech install/);
 });
 
-const fakePython = fileURLToPath(new URL("./fixtures/fake-python.mjs", import.meta.url));
+const fakeSpeech = fileURLToPath(new URL("./fixtures/fake-speech.mjs", import.meta.url));
 
-test("the worker loads once, then answers clips in order", async () => {
+test("the worker fetches and loads once, then answers clips in order", async () => {
   const statuses = [];
-  const w = startWorker({ model: "repo/m", python: fakePython, onStatus: (e) => statuses.push(e.type) });
+  const w = startWorker({ model: "cohere-transcribe-2.0-nano", speech: fakeSpeech, env: { ...process.env, FAKE_SPEECH_FETCH: "1" }, onStatus: (e) => statuses.push(e.type === "downloading" ? `${e.percent}%` : e.type) });
   await w.ready;
   const [a, b] = await Promise.all([w.transcribe(tone(500), "zh"), w.transcribe(tone(250), "zh")]);
   assert.deepEqual([a.text, b.text], ["第1句。", "第2句。"]);
-  assert.deepEqual(statuses, ["loading", "ready"]);
+  assert.deepEqual(statuses, ["0%", "20%", "100%", "loading", "ready"]);
   w.close();
 });
 
-test("a worker that can't load says why", async () => {
-  const w = startWorker({ model: "m", python: fakePython, env: { ...process.env, FAKE_WORKER_FAIL: "1" } });
-  await assert.rejects(w.ready, /didn't load: ModuleNotFoundError/);
+test("the worker sends long clips in 10 s pieces, with the language", async () => {
+  const w = startWorker({ model: "m", speech: fakeSpeech, env: { ...process.env, FAKE_SPEECH_ECHO: "1" } });
+  await w.ready;
+  assert.equal((await w.transcribe(quiet(25_000), "zh")).text, "400000 zh");
+  assert.equal((await w.transcribe(new Int16Array(0), "zh")).text, "");
+  // A request the model refuses fails alone; the next one works.
+  await assert.rejects(w.transcribe(tone(500), "sv"), /not "sv"/);
+  assert.equal((await w.transcribe(tone(500), "auto")).text, "8000 auto");
+  w.close();
+});
+
+test("a worker that can't load, or speaks another protocol, says why", async () => {
+  const broken = startWorker({ model: "m", speech: fakeSpeech, env: { ...process.env, FAKE_SPEECH_FAIL: "1" } });
+  await assert.rejects(broken.ready, /didn't load: m: not a model file/);
+  const other = startWorker({ model: "m", speech: fakeSpeech, env: { ...process.env, FAKE_SPEECH_PROTOCOL: "5" } });
+  await assert.rejects(other.ready, /worker protocol 4.*speaks 5/);
+  const missing = startWorker({ model: "m", speech: "/nonexistent/speech" });
+  await assert.rejects(missing.ready, /Could not start the local model/);
 });
 
 /** A backend that answers from a list (an Error rejects), after `ready`. */
@@ -231,7 +251,7 @@ test("a clip that fails leaves a marked line; a model that fails to load is an e
 
 test("startCapture with the Cohere engine reads audio from the helper's fd 3", async () => {
   const binary = fileURLToPath(new URL("./fixtures/fake-raw-capture.mjs", import.meta.url));
-  const cap = startCapture({ engine: "cohere-nano", locale: "zh-CN", binary, env: { ...process.env, HARK_PYTHON: fakePython, HARK_COHERE_DRAFT_MS: "0" } });
+  const cap = startCapture({ engine: "cohere-nano", locale: "zh-CN", binary, env: { ...process.env, HARK_SPEECH: fakeSpeech, HARK_COHERE_DRAFT_MS: "0" } });
   const events = [];
   cap.emitter.on("event", (e) => events.push(e));
   const code = await new Promise((resolve) => cap.emitter.on("exit", resolve));
@@ -241,43 +261,63 @@ test("startCapture with the Cohere engine reads audio from the helper's fd 3", a
   assert.match(finals[0].text, /^第1句。$/);
   assert.ok(finals.at(-1).endMs >= 3000, `ends at ${finals.at(-1).endMs}`);
   const listening = events.find((e) => e.state === "listening");
-  assert.equal(listening.model, "mlx-community/cohere-transcribe-2.0-nano-8bit");
+  assert.equal(listening.model, "cohere-transcribe-2.0-nano");
   assert.equal(listening.language, "zh");
   // "stopped" comes after the last line, not when the audio ends.
   assert.equal(events.at(-1).state, "stopped");
 });
 
-test("the model menu names a model's download until its weights are on this Mac", () => {
-  const cache = mkdtempSync(joinPath(tmpdir(), "hark-hub-"));
-  const env = { HF_HUB_CACHE: cache, HARK_PYTHON: "/usr/bin/python3" };
+test("the model menu names a model's download until speech.cpp has fetched it", () => {
+  const env = emptyEnv({ HARK_SPEECH: fakeSpeech });
   const labels = () => engineItems({}, env).map((e) => e.label);
-  assert.deepEqual(labels(), ["Apple", "Cohere · 2.5 GB download", "Cohere Nano · 0.5 GB download"]);
-  // A download cut short: the snapshot is there, the weights aren't.
-  const repo = joinPath(cache, "models--mlx-community--cohere-transcribe-2.0-nano-8bit");
-  mkdirSync(joinPath(repo, "refs"), { recursive: true });
-  mkdirSync(joinPath(repo, "snapshots", "abc"), { recursive: true });
-  writeFileSync(joinPath(repo, "refs", "main"), "abc");
-  writeFileSync(joinPath(repo, "snapshots", "abc", "config.json"), "{}");
-  assert.equal(modelDownloaded("mlx-community/cohere-transcribe-2.0-nano-8bit", env), false);
-  writeFileSync(joinPath(repo, "snapshots", "abc", "model.safetensors"), "");
-  assert.deepEqual(labels(), ["Apple", "Cohere · 2.5 GB download", "Cohere Nano"]);
+  assert.deepEqual(labels(), ["Apple", "Cohere · 2.3 GB download", "Cohere Nano · 0.5 GB download"]);
+  const pin = MODELS["cohere-transcribe-2.0-nano"];
+  const dir = joinPath(env.SPEECH_MODEL_DIR, "sakasegawa--cohere-transcribe-2.0-nano-GGUF", pin.sha256);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(joinPath(dir, pin.file), "");
+  assert.deepEqual(labels(), ["Apple", "Cohere · 2.3 GB download", "Cohere Nano"]);
+  // A model file you name is there or not; a catalog name hark doesn't know is left to speech.cpp.
+  assert.equal(modelDownloaded("/nonexistent/m.gguf", env), false);
+  assert.equal(modelDownloaded("parakeet-tdt-0.6b-v3", env), true);
 });
 
-test("installUv runs the installer, finds uv in ~/.local/bin, and says why when it fails", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-uv-installer.mjs", import.meta.url));
-  const env = { PATH: "/usr/bin:/bin", HOME: mkdtempSync(joinPath(tmpdir(), "hark-home-")), HARK_UV_INSTALLER: `"${process.execPath}" "${fixture}"` };
-  assert.equal(findUv(env), null);
-  const lines = [];
-  const uv = await installUv({ env, onLine: (line) => lines.push(line) }).done;
-  assert.equal(uv, joinPath(env.HOME, ".local", "bin", "uv"));
-  assert.equal(findUv(env), uv);
-  assert.equal(lines.at(-1), "everything's installed!");
+test("installSpeech downloads the release, checks it, and unpacks it into hark's folder", async () => {
+  const release = await fakeRelease();
+  try {
+    const env = emptyEnv(release.env);
+    const lines = [];
+    const path = await installSpeech({ env, onLine: (line) => lines.push(line) }).done;
+    assert.equal(path, joinPath(env.HARK_HOME, "speech", "0.14.0", "speech"));
+    assert.ok(statSync(path).mode & 0o111, "speech is executable");
+    assert.equal(findSpeech("", env), path);
+    assert.ok(lines.includes("Downloading speech.cpp 0.14.0… 100%"), lines.join(" | "));
+    assert.deepEqual(readdirSync(joinPath(env.HARK_HOME, "speech")), ["0.14.0"]);
 
-  const failing = { ...env, HOME: mkdtempSync(joinPath(tmpdir(), "hark-home-")), FAKE_UV_FAIL: "1" };
-  await assert.rejects(installUv({ env: failing }).done, /uv didn't install: ERROR: failed to download/);
+    // A download that isn't the release installs nothing.
+    const wrong = emptyEnv({ ...release.env, HARK_SPEECH_SHA256: "0".repeat(64) });
+    await assert.rejects(installSpeech({ env: wrong }).done, /speech\.cpp didn't install: the download's SHA-256 doesn't match/);
+    assert.equal(findSpeech("", wrong), null);
+    assert.equal(existsSync(joinPath(wrong.HARK_HOME, "speech")), false);
+  } finally {
+    release.close();
+  }
 
-  const slow = { ...env, HARK_UV_INSTALLER: "sleep 30" };
-  const job = installUv({ env: slow });
-  job.cancel();
-  await assert.rejects(job.done, /Canceled/);
+  // A release without the program: unpacked, refused, and cleaned up.
+  const hollow = await fakeRelease({ empty: true });
+  const hollowEnv = emptyEnv(hollow.env);
+  await assert.rejects(installSpeech({ env: hollowEnv }).done, /has no `speech` program/);
+  assert.deepEqual(readdirSync(joinPath(hollowEnv.HARK_HOME, "speech")), []);
+  hollow.close();
+
+  const gone = await fakeRelease({ status: 404 });
+  await assert.rejects(installSpeech({ env: emptyEnv(gone.env) }).done, /HTTP 404/);
+  gone.close();
+
+  const slow = await fakeRelease({ hang: true });
+  const env = emptyEnv(slow.env);
+  const job = installSpeech({ env });
+  setTimeout(() => job.cancel(), 50);
+  await assert.rejects(job.done, /Canceled the speech\.cpp install/);
+  assert.equal(existsSync(speechDir(env)), false);
+  slow.close();
 });

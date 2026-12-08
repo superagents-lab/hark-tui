@@ -219,24 +219,27 @@ recording uses the one picked last time, continuing one keeps its own, and the h
 | Model | Accuracy | Needs |
 |---|---|---|
 | Apple (default) | good on clear English; misses names, jargon and mixed languages | nothing: it's built into macOS |
-| Cohere (Transcribe 2) | best, especially on Chinese and Chinese–English | [uv](https://docs.astral.sh/uv/), a 2.5 GB download on first use |
-| Cohere Nano (Transcribe 2 Nano) | between the two | uv, a 0.5 GB download |
+| Cohere (Transcribe 2) | best, especially on Chinese and Chinese–English | [speech.cpp](https://github.com/nyosegawa/speech.cpp) (6.5 MB), a 2.3 GB download on first use |
+| Cohere Nano (Transcribe 2 Nano) | between the two | speech.cpp, a 0.5 GB download |
 
-The dialog lists a model's download size until it's on this Mac. Without uv, Start in the
-dialog becomes **Install uv & Start**: it runs uv's official installer
-(`curl -LsSf https://astral.sh/uv/install.sh | sh`), which puts uv in `~/.local/bin` and leaves
-your shell profile alone, then starts recording. `brew install uv` works too. Starting a Cohere
-recording any other way without uv (`hark start`, `hark record`) is refused rather than recorded
-without a transcript.
+The dialog lists a model's download size until it's on this Mac. Without speech.cpp, Start in the
+dialog becomes **Install speech.cpp & Start**: it downloads speech.cpp's release for Apple silicon,
+checks its SHA-256 against the one hark pins, unpacks it into `~/.hark/speech/`, then starts
+recording. `hark speech install` does the same from the command line. Starting a Cohere recording
+any other way without it (`hark start`, `hark record`) is refused rather than recorded without a
+transcript.
 
 [Cohere Transcribe 2](https://cohere.com/blog/transcribe-2) runs through
-[MLX](https://github.com/Blaizzy/mlx-audio). The first time you record with it, uv sets up Python
-and mlx-audio (once, cached) and the model downloads (the transcript shows its progress); hark records meanwhile and transcribes
-what it heard once the model is ready. After that it loads in about a second.
+[speech.cpp](https://github.com/nyosegawa/speech.cpp), on the GPU with Metal, with 8-bit weights:
+about 2.6 GB of memory for Cohere and 0.8 GB for Nano. The first time you record with a model,
+speech.cpp downloads it into `~/Library/Caches/speech.cpp/models` and checks it (the transcript
+shows its progress); hark records meanwhile and transcribes what it heard once the model is ready.
+After that it loads in under a second, though the first start in a while can take about 5 s for
+Cohere (hark records meanwhile, as above).
 
 The model has no streaming mode, so hark cuts the audio at pauses: each utterance becomes a line
 when it ends, and while someone is still talking, the utterance so far is transcribed again every
-second for the draft. On an M-series Mac that takes 0.05–0.2 s each time.
+second for the draft. On an M-series Mac that takes 0.05–0.4 s each time.
 
 From the command line, `hark start --engine cohere` (or `cohere-nano`, `apple`); `"engine"` in the
 settings, or `HARK_ENGINE`, fixes it for every new recording.
@@ -246,7 +249,7 @@ settings, or `HARK_ENGINE`, fixes it for every new recording.
   "cohere": {
     "language": "",
     "draftEveryMs": 1000,
-    "python": "",
+    "speech": "",
     "model": "",
     "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 12000 }
   }
@@ -256,8 +259,10 @@ settings, or `HARK_ENGINE`, fixes it for every new recording.
 - `language`: the language to transcribe. Empty: from the recording's language (`zh-CN` → `zh`),
   `auto` for one Cohere doesn't list.
 - `draftEveryMs`: how often the draft refreshes; 0 for no draft (lines only).
-- `python`: a Python that has mlx-audio, instead of uv (or `HARK_PYTHON`).
-- `model`: another MLX checkpoint of the model (a Hugging Face repo or a folder).
+- `speech`: a `speech` program to run instead of the one hark installs (or `HARK_SPEECH`). It must
+  speak speech.cpp's worker protocol 4 (speech.cpp 0.14).
+- `model`: another speech.cpp model to run, such as `cohere-transcribe-2.0:q4_k` (see
+  `speech models`), or a `.gguf` file.
 
 ## Rex
 

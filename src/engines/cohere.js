@@ -13,13 +13,14 @@ const LANGS = new Set(COHERE_LOCALES.map((tag) => tag.split("-")[0]));
 /**
  * The settings for the engine, from config.cohere and the environment. `model` is the one the
  * recording picked (2B or Nano); HARK_COHERE_MODEL and cohere.model override it with another
- * MLX checkpoint (a Hugging Face repo or a folder).
+ * speech.cpp model (a NAME[:TYPE] of its catalog, or a .gguf file). HARK_SPEECH and
+ * cohere.speech name a `speech` to run instead of the one hark installs.
  */
 export function cohereSettings(config = {}, env = process.env, { model = "" } = {}) {
   const c = config.cohere || {};
   return {
     model: env.HARK_COHERE_MODEL || c.model || model,
-    python: env.HARK_PYTHON || c.python || "",
+    speech: env.HARK_SPEECH || c.speech || "",
     language: env.HARK_COHERE_LANGUAGE || c.language || "",
     // Re-transcribe the utterance in progress this often for the draft (0: no drafts).
     draftEveryMs: Number(env.HARK_COHERE_DRAFT_MS ?? c.draftEveryMs ?? 1000),

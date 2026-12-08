@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineInfo, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
 import { cohereSettings } from "../src/engines/cohere.js";
-import { findUv, MLX_AUDIO, UV_INSTALLER } from "../src/engines/local.js";
+import { findSpeech, installSpeech, modelDownloaded, SPEECH } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
 import { NOTES_EXAMPLE } from "../src/notes.js";
 import { findSegment, isClosed, segmentInfo, segmentLines } from "../src/segments.js";
@@ -70,6 +70,7 @@ Everything you can do in hark, an agent can do from the command line:
 Setup:
   hark locales                       Languages speech recognition supports here
   hark doctor                        Check macOS, the capture helper, and the speech model
+  hark speech install                Install speech.cpp, which runs the Cohere models
   hark rex install | uninstall       Add or remove hark actions in Rex's command palette
 
 Recording options (start, record):
@@ -77,9 +78,9 @@ Recording options (start, record):
   --mic               Listen to the microphone instead of this Mac's audio
   --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
   --engine <name>     Speech model, all on this Mac: apple, cohere or cohere-nano (Cohere
-                      Transcribe 2 through MLX: more accurate, needs uv; the model downloads on
-                      first use). Default:
-                      the one used last, as in the New recording dialog
+                      Transcribe 2 through speech.cpp: more accurate; speech.cpp installs from the
+                      New recording dialog or \`hark speech install\`, the model downloads on
+                      first use). Default: the one used last, as in the New recording dialog
   --title <text>      Session title
   --theme dark|light  (start only)
 
@@ -404,8 +405,10 @@ function cmdDoctor() {
   }
   if (engineInfo(engine).engine === "cohere") {
     const c = cohereSettings(config, process.env, { model: engineInfo(engine).model });
-    const runner = c.python || findUv();
-    checks.push([Boolean(runner), "speech engine", runner ? `${engine}: ${c.model} with ${c.python ? c.python : `uv (${MLX_AUDIO})`}` : `${engine}, but uv isn't installed and HARK_PYTHON isn't set. Pick ${engine} in the New recording dialog (n) to install uv, or run: ${UV_INSTALLER}`]);
+    const speech = findSpeech(c.speech);
+    const model = `${c.model}${modelDownloaded(c.model) ? "" : " (downloads on first use)"}`;
+    if (speech && !existsSync(speech)) checks.push([false, "speech engine", `${engine}, but the speech you set (${speech}) isn't there`]);
+    else checks.push([Boolean(speech), "speech engine", speech ? `${engine}: ${model} with ${speech}` : `${engine}, but speech.cpp isn't installed. Run \`hark speech install\`, or pick ${engine} in the New recording dialog (n).`]);
   } else checks.push([true, "speech engine", "apple. Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
   const notesCommand = config.notes.command;
   if (notesCommand) {
@@ -418,6 +421,20 @@ function cmdDoctor() {
   checks.push([true, "in Rex", process.env.REX_BLOCK ? "yes: agent requests go to a pane beside hark" : "no: agent prompts are copied to the clipboard"]);
   for (const [ok, name, detail] of checks) console.log(`${ok ? "✓" : "✗"} ${name}${detail ? `: ${detail}` : ""}`);
   process.exitCode = checks.every(([ok]) => ok) ? 0 : 1;
+}
+
+async function cmdSpeechInstall() {
+  const configured = cohereSettings(loadConfig()).speech;
+  if (configured) return console.log(`hark runs the speech you set (${configured}): there's nothing to install.`);
+  const existing = findSpeech();
+  if (existing) return console.log(`speech.cpp ${SPEECH.version} is installed: ${existing}`);
+  let last = "";
+  const path = await installSpeech({
+    onLine: (line) => {
+      if (line !== last) console.error((last = line));
+    },
+  }).done;
+  console.log(`Installed speech.cpp ${SPEECH.version}: ${path}`);
 }
 
 async function cmdOpen(args, { start }) {
@@ -499,6 +516,9 @@ async function main() {
       return cmdLocales();
     case "doctor":
       return cmdDoctor();
+    case "speech":
+      if (args._[1] !== "install") fail("usage: hark speech install");
+      return cmdSpeechInstall();
     case "mcp": {
       const { harkAgent } = await import("../src/tui.js");
       if (!harkAgent().serve()) fail("usage: hark mcp");

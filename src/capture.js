@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COHERE_LOCALES, cohereSettings, createCohereTranscriber } from "./engines/cohere.js";
-import { findUv, modelDownloaded, startWorker } from "./engines/local.js";
+import { findSpeech, modelDownloaded, startWorker } from "./engines/local.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -31,13 +31,13 @@ export function findCaptureBinary(env = process.env) {
 
 /**
  * The speech models a recording can use, all on this Mac: Apple's recognizer (built into macOS),
- * or Cohere Transcribe 2 through MLX (more accurate, especially on Chinese and on speech that
- * mixes languages; the model downloads on first use).
+ * or Cohere Transcribe 2 through speech.cpp (more accurate, especially on Chinese and on speech
+ * that mixes languages; the model downloads on first use).
  */
 export const ENGINES = [
   { value: "apple", label: "Apple", engine: "apple" },
-  { value: "cohere", label: "Cohere", engine: "cohere", model: "mlx-community/cohere-transcribe-2.0-8bit", size: "2.5 GB" },
-  { value: "cohere-nano", label: "Cohere Nano", engine: "cohere", model: "mlx-community/cohere-transcribe-2.0-nano-8bit", size: "0.5 GB" },
+  { value: "cohere", label: "Cohere", engine: "cohere", model: "cohere-transcribe-2.0", size: "2.3 GB" },
+  { value: "cohere-nano", label: "Cohere Nano", engine: "cohere", model: "cohere-transcribe-2.0-nano", size: "0.5 GB" },
 ];
 
 export function engineInfo(value) {
@@ -51,24 +51,24 @@ export function resolveEngine(requested, config = {}, env = process.env) {
   return engine;
 }
 
-/** True when the Cohere models can't run: no uv, and no Python set to run them with. */
-export function cohereNeedsUv(config = {}, env = process.env) {
-  return !cohereSettings(config, env).python && !findUv(env);
+/** True when the Cohere models can't run: speech.cpp isn't installed, and no `speech` is set. */
+export function cohereNeedsSpeech(config = {}, env = process.env) {
+  return !findSpeech(cohereSettings(config, env).speech, env);
 }
 
 /**
- * The engine menu, with what's missing to use each one: uv (`needsUv`, which the dialog offers
- * to install), or the model's download (its size) when it isn't on this Mac yet.
+ * The engine menu, with what's missing to use each one: speech.cpp (`needsSpeech`, which the
+ * dialog offers to install), or the model's download (its size) when it isn't on this Mac yet.
  */
 export function engineItems(config = {}, env = process.env) {
   const c = cohereSettings(config, env);
-  const needsUv = cohereNeedsUv(config, env);
+  const needsSpeech = cohereNeedsSpeech(config, env);
   return ENGINES.map((e) => {
     if (e.engine !== "cohere") return { value: e.value, label: e.label };
     const notes = [];
-    if (needsUv) notes.push("needs uv");
+    if (needsSpeech) notes.push("needs speech.cpp");
     if (!modelDownloaded(c.model || e.model, env)) notes.push(`${e.size} download`);
-    return { value: e.value, label: notes.length ? `${e.label} · ${notes.join(", ")}` : e.label, needsUv };
+    return { value: e.value, label: notes.length ? `${e.label} · ${notes.join(", ")}` : e.label, needsSpeech };
   });
 }
 
@@ -192,7 +192,7 @@ function startCohereCapture({ locale, source, file, realtime, env, binary, confi
   let transcriber = null;
   const worker = backend || startWorker({
     model: settings.model,
-    python: settings.python,
+    speech: settings.speech,
     env,
     onStatus: (e) => {
       if (e.type === "downloading") transcriber?.setStatus(`Downloading the Cohere model (first time only)… ${e.percent ?? 0}%`);
