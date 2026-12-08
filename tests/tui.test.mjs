@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { createTestApp } from "tui";
 import { createAgent } from "tui/agent";
@@ -174,11 +174,12 @@ test("a new recording listens for English, or the language picked last time", as
   try {
     await wait(200); // the helper's list of languages
     app.press("n");
-    assert.match(text(), /◉ System audio/);
+    assert.match(text(), /Audio: System audio/);
     assert.match(text(), /Speech model: Apple/);
     assert.match(text(), /Language: English \(United States\)/);
-    // Tab past the speech model to the language, open its list, and pick Chinese: the audio
-    // choice stays as it was.
+    // Start has the focus. Tab past the audio and the speech model to the language, open its
+    // list, and pick Chinese: the audio choice stays as it was.
+    app.press("tab");
     app.press("tab");
     app.press("tab");
     app.press("enter");
@@ -190,7 +191,7 @@ test("a new recording listens for English, or the language picked last time", as
     app.press("down");
     app.press("enter");
     assert.match(text(), /Language: Chinese \(China\)/);
-    assert.match(text(), /◉ System audio/);
+    assert.match(text(), /Audio: System audio/);
     app.press("tab");
     app.press("enter"); // Start
     await until(() => /● REC/.test(text()));
@@ -293,14 +294,15 @@ test("the speech model is picked in the New recording dialog, and remembered", a
   try {
     app.press("n");
     assert.match(text(), /Speech model: Apple/);
-    // Open the speech model list and pick Nano.
+    // Open the speech model list (Start has the focus, then the audio) and pick Nano.
+    app.press("tab");
     app.press("tab");
     app.press("enter");
-    assert.match(text(), /Cohere Transcribe 2 Nano/);
+    assert.match(text(), /Cohere Nano/);
     app.press("down");
     app.press("down");
     app.press("enter");
-    assert.match(text(), /Speech model: Cohere Transcribe 2 Nano/);
+    assert.match(text(), /Speech model: Cohere Nano/);
     app.press("tab");
     app.press("tab");
     app.press("enter"); // Start
@@ -310,10 +312,83 @@ test("the speech model is picked in the New recording dialog, and remembered", a
     for (let i = 0; i < 3 && !/Recordings/.test(text()); i++) app.press("escape");
     // The next recording starts with the model picked last time.
     app.press("n");
-    assert.match(text(), /Speech model: Cohere Transcribe 2 Nano/);
+    assert.match(text(), /Speech model: Cohere Nano/);
     app.press("escape");
   } finally {
     const { recorded } = await quit();
     assert.equal(readMeta(recorded[0], env).engine, "cohere-nano");
   }
+});
+
+/** An environment without uv: node's folder and the system's on PATH, and an empty home. */
+function noUvEnv(extra = {}) {
+  return {
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    HOME: mkdtempSync(join(tmpdir(), "hark-home-")),
+    ...freshEnv(),
+    HARK_CAPTURE: join(import.meta.dirname, "fixtures", "fake-raw-capture.mjs"),
+    HARK_UV_INSTALLER: `"${process.execPath}" "${join(import.meta.dirname, "fixtures", "fake-uv-installer.mjs")}"`,
+    HARK_COHERE_DRAFT_MS: "0",
+    HARK_ENGINE: "cohere-nano",
+    ...extra,
+  };
+}
+
+test("without uv, the dialog installs it, then records with Cohere", async () => {
+  const env = noUvEnv();
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (check) => {
+    for (let i = 0; i < 150 && !check(); i++) await wait(20);
+  };
+  const { app, text, quit } = await open(env);
+  try {
+    app.press("n");
+    assert.match(text(), /Speech model: Cohere Nano · needs uv/);
+    assert.match(text(), /Installs uv \(astral\.sh\) to ~\/\.local\/bin\./);
+    assert.match(text(), /\[ Install uv & Start \]/);
+    app.press("enter");
+    await until(() => /第1句/.test(text()) && /■ /.test(text()));
+    assert.ok(existsSync(join(env.HOME, ".local", "bin", "uv")));
+    assert.match(text(), /· Cohere Nano/);
+    for (let i = 0; i < 3 && !/Recordings/.test(text()); i++) app.press("escape");
+    // uv is there now: the next dialog just starts.
+    app.press("n");
+    assert.match(text(), /\[ Start \]/);
+    assert.doesNotMatch(text(), /needs uv/);
+    app.press("escape");
+  } finally {
+    const { recorded } = await quit();
+    assert.equal(recorded.length, 1);
+  }
+});
+
+test("if uv doesn't install, the dialog says why and nothing is recorded", async () => {
+  const env = noUvEnv({ FAKE_UV_FAIL: "1" });
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (check) => {
+    for (let i = 0; i < 150 && !check(); i++) await wait(20);
+  };
+  const { app, text, quit } = await open(env);
+  try {
+    app.press("n");
+    app.press("enter");
+    await until(() => /uv didn't install/.test(text()));
+    assert.match(text().replace(/[│\s]+/g, " "), /uv didn.t install: ERROR: failed to download/);
+    assert.match(text(), /New recording/);
+    app.press("escape");
+  } finally {
+    const { recorded } = await quit();
+    assert.deepEqual(recorded, []);
+  }
+});
+
+test("starting Cohere without uv from outside the dialog records nothing", async () => {
+  const env = noUvEnv();
+  let app;
+  const exited = runTui({ env, theme: "dark", control: false, start: true, runApp: (options) => (app = createTestApp({ ...options, columns: 120, rows: 30 })) });
+  await new Promise((resolve) => setImmediate(resolve));
+  app.settle();
+  assert.match(app.screen().join("\n"), /Cohere needs uv/);
+  app.press("q");
+  assert.deepEqual((await exited).recorded, []);
 });

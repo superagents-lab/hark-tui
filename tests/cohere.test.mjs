@@ -3,7 +3,10 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { engineItems, listLocales, resolveEngine, startCapture } from "../src/capture.js";
 import { cohereLanguage, cohereSettings, createCohereTranscriber, tidyText } from "../src/engines/cohere.js";
-import { startWorker, workerCommand } from "../src/engines/local.js";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
+import { findUv, installUv, modelDownloaded, startWorker, workerCommand } from "../src/engines/local.js";
 import { Segmenter, wavFile } from "../src/engines/segmenter.js";
 
 const rate = 16000;
@@ -242,4 +245,39 @@ test("startCapture with the Cohere engine reads audio from the helper's fd 3", a
   assert.equal(listening.language, "zh");
   // "stopped" comes after the last line, not when the audio ends.
   assert.equal(events.at(-1).state, "stopped");
+});
+
+test("the model menu names a model's download until its weights are on this Mac", () => {
+  const cache = mkdtempSync(joinPath(tmpdir(), "hark-hub-"));
+  const env = { HF_HUB_CACHE: cache, HARK_PYTHON: "/usr/bin/python3" };
+  const labels = () => engineItems({}, env).map((e) => e.label);
+  assert.deepEqual(labels(), ["Apple", "Cohere · 2.5 GB download", "Cohere Nano · 0.5 GB download"]);
+  // A download cut short: the snapshot is there, the weights aren't.
+  const repo = joinPath(cache, "models--mlx-community--cohere-transcribe-2.0-nano-8bit");
+  mkdirSync(joinPath(repo, "refs"), { recursive: true });
+  mkdirSync(joinPath(repo, "snapshots", "abc"), { recursive: true });
+  writeFileSync(joinPath(repo, "refs", "main"), "abc");
+  writeFileSync(joinPath(repo, "snapshots", "abc", "config.json"), "{}");
+  assert.equal(modelDownloaded("mlx-community/cohere-transcribe-2.0-nano-8bit", env), false);
+  writeFileSync(joinPath(repo, "snapshots", "abc", "model.safetensors"), "");
+  assert.deepEqual(labels(), ["Apple", "Cohere · 2.5 GB download", "Cohere Nano"]);
+});
+
+test("installUv runs the installer, finds uv in ~/.local/bin, and says why when it fails", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-uv-installer.mjs", import.meta.url));
+  const env = { PATH: "/usr/bin:/bin", HOME: mkdtempSync(joinPath(tmpdir(), "hark-home-")), HARK_UV_INSTALLER: `"${process.execPath}" "${fixture}"` };
+  assert.equal(findUv(env), null);
+  const lines = [];
+  const uv = await installUv({ env, onLine: (line) => lines.push(line) }).done;
+  assert.equal(uv, joinPath(env.HOME, ".local", "bin", "uv"));
+  assert.equal(findUv(env), uv);
+  assert.equal(lines.at(-1), "everything's installed!");
+
+  const failing = { ...env, HOME: mkdtempSync(joinPath(tmpdir(), "hark-home-")), FAKE_UV_FAIL: "1" };
+  await assert.rejects(installUv({ env: failing }).done, /uv didn't install: ERROR: failed to download/);
+
+  const slow = { ...env, HARK_UV_INSTALLER: "sleep 30" };
+  const job = installUv({ env: slow });
+  job.cancel();
+  await assert.rejects(job.done, /Canceled/);
 });

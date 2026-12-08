@@ -36,7 +36,10 @@ def fetch(repo):
     from huggingface_hub import HfApi, snapshot_download
 
     try:
-        return snapshot_download(repo, local_files_only=True)
+        path = snapshot_download(repo, local_files_only=True)
+        # A download cut short leaves the small files without the weights: finish it.
+        if any(name.endswith(".safetensors") and os.path.exists(os.path.join(path, name)) for name in os.listdir(path)):
+            return path
     except Exception:
         pass
     send({"type": "downloading", "percent": 0})
@@ -55,11 +58,15 @@ def fetch(repo):
         last = -1
         while not done.wait(0.5):
             size = 0
-            try:
-                for name in os.listdir(blobs):
-                    size += os.path.getsize(os.path.join(blobs, name))
-            except OSError:
-                pass
+            # Xet keeps blobs in subfolders and links them from blobs/: count each file once.
+            for folder, _, names in os.walk(blobs):
+                for name in names:
+                    try:
+                        path = os.path.join(folder, name)
+                        if not os.path.islink(path):
+                            size += os.path.getsize(path)
+                    except OSError:
+                        pass
             percent = min(99, int(size * 100 / total)) if total else 0
             if percent != last:
                 last = percent

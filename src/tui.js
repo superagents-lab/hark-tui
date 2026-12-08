@@ -7,7 +7,8 @@ import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
-import { engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
+import { cohereNeedsUv, engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
+import { installUv } from "./engines/local.js";
 import { serveControl } from "./control.js";
 import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
 import {
@@ -291,6 +292,13 @@ export async function runTui(options = {}) {
   }, () => {});
   listLocales({ engine: "cohere" }).then((found) => (locales.cohere = found));
 
+  /** Throws when the speech model can't run here, so nothing is recorded without a transcript. */
+  function requireRunner(engine) {
+    if (engineInfo(engine).engine === "cohere" && cohereNeedsUv(config, env)) {
+      throw new Error("Cohere needs uv: pick it in the New recording dialog (n) to install it, or run `brew install uv`.");
+    }
+  }
+
   /** Start a new session, or continue `continueId`. Throws if one is already recording. */
   function startRecording({ continueId = null, locale = "", source = "", file = null, realtime = false, title = "", engine = "" } = {}) {
     if (rec) throw new Error(`Already recording ${rec.id}. Stop it first (x, or \`hark stop\`).`);
@@ -304,11 +312,13 @@ export async function runTui(options = {}) {
       source = source || (meta.source === "mic" ? "mic" : "system");
       // More of the same meeting: the same speech model, unless one was asked for.
       engine = engine || askedEngine || meta.engine || "apple";
+      requireRunner(engine);
       file = null;
     } else {
       locale = locale || defaultLocale();
       source = file ? "file" : source || "system";
       engine = engine || defaultEngine();
+      requireRunner(engine);
       writer = createSession({ title: title || (file ? basename(file) : ""), locale, source, engine }, env);
     }
     setCurrent(writer.id, env);
@@ -462,7 +472,7 @@ export async function runTui(options = {}) {
   function chooseNewRecording() {
     const locale = defaultLocale();
     const engine = defaultEngine();
-    ui.modal = {
+    const modal = {
       kind: "record",
       title: "New recording",
       sources: [
@@ -470,15 +480,51 @@ export async function runTui(options = {}) {
         { value: "mic", label: "Microphone" },
       ],
       source: "system",
+      sourceOpen: false,
       engine,
       engines: engineItems(config, env),
       engineOpen: false,
       locale,
       languages: languageItems(locale, engine),
       languageOpen: false,
-      onDone: (choice) => choice && tryStart(choice),
+      installing: null,
+      // Cancel (or esc) while uv installs stops the installer.
+      onDone: (choice) => (choice ? tryStart(choice) : modal.installing?.cancel()),
     };
+    ui.modal = modal;
     schedule();
+  }
+
+  /**
+   * "Install uv & Start" in the New recording dialog: install uv, then start as picked. The
+   * dialog stays open meanwhile, showing the installer's last line; Cancel stops it. If it
+   * fails, the dialog says why and nothing is recorded.
+   */
+  function installUvAndStart(choice) {
+    const modal = ui.modal;
+    if (modal?.kind !== "record" || modal.installing) return;
+    Object.assign(modal, { installLine: "", installError: "", sourceOpen: false, engineOpen: false, languageOpen: false });
+    const job = installUv({
+      env,
+      onLine: (line) => {
+        modal.installLine = line;
+        schedule();
+      },
+    });
+    modal.installing = job;
+    schedule();
+    job.done.then(
+      () => {
+        modal.installing = null;
+        modal.engines = engineItems(config, env);
+        if (ui.modal === modal) modalDone(choice);
+      },
+      (err) => {
+        modal.installing = null;
+        modal.installError = err.message;
+        schedule();
+      },
+    );
   }
 
   /** The languages the engine supports, the ones used before first. */
@@ -838,6 +884,7 @@ export async function runTui(options = {}) {
       schedule();
     },
     modalDone,
+    installUv: installUvAndStart,
   };
 
   /** Every action for where you are, with its key: for when you don't remember the key. */

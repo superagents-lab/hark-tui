@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineInfo, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
 import { cohereSettings } from "../src/engines/cohere.js";
-import { findUv, MLX_AUDIO } from "../src/engines/local.js";
+import { findUv, MLX_AUDIO, UV_INSTALLER } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
 import { NOTES_EXAMPLE } from "../src/notes.js";
 import { findSegment, isClosed, segmentInfo, segmentLines } from "../src/segments.js";
@@ -405,7 +405,7 @@ function cmdDoctor() {
   if (engineInfo(engine).engine === "cohere") {
     const c = cohereSettings(config, process.env, { model: engineInfo(engine).model });
     const runner = c.python || findUv();
-    checks.push([Boolean(runner), "speech engine", runner ? `${engine}: ${c.model} with ${c.python ? c.python : `uv (${MLX_AUDIO})`}` : `${engine}, but uv isn't installed (brew install uv), and HARK_PYTHON isn't set`]);
+    checks.push([Boolean(runner), "speech engine", runner ? `${engine}: ${c.model} with ${c.python ? c.python : `uv (${MLX_AUDIO})`}` : `${engine}, but uv isn't installed and HARK_PYTHON isn't set. Pick ${engine} in the New recording dialog (n) to install uv, or run: ${UV_INSTALLER}`]);
   } else checks.push([true, "speech engine", "apple. Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
   const notesCommand = config.notes.command;
   if (notesCommand) {

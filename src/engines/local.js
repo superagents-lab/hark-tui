@@ -5,7 +5,7 @@
 // installing by hand besides uv itself. HARK_PYTHON (or cohere.python in the settings) points at
 // a Python that already has mlx-audio instead.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,10 +17,78 @@ const WORKER = join(dirname(fileURLToPath(import.meta.url)), "cohere_worker.py")
 /** Where uv is: on PATH, or where its installer and Homebrew put it. */
 export function findUv(env = process.env) {
   if (env.HARK_UV) return env.HARK_UV;
-  for (const dir of [...String(env.PATH || "").split(":"), join(homedir(), ".local", "bin"), join(homedir(), ".cargo", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]) {
+  const home = env.HOME || homedir();
+  // The installer's own choices first (UV_INSTALL_DIR, XDG_BIN_HOME), then its default.
+  for (const dir of [...String(env.PATH || "").split(":"), env.UV_INSTALL_DIR, env.XDG_BIN_HOME, join(home, ".local", "bin"), join(home, ".cargo", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]) {
     if (dir && existsSync(join(dir, "uv"))) return join(dir, "uv");
   }
   return null;
+}
+
+/** Where huggingface_hub keeps models, as the worker will see it. */
+export function hubCache(env = process.env) {
+  if (env.HF_HUB_CACHE) return env.HF_HUB_CACHE;
+  return join(env.HF_HOME || join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "huggingface"), "hub");
+}
+
+/** True if the model's weights are already on this Mac (a folder, or a finished Hugging Face download). */
+export function modelDownloaded(model, env = process.env) {
+  if (!model) return false;
+  if (existsSync(model)) return true;
+  const repo = join(hubCache(env), "models--" + model.replace(/\//g, "--"));
+  try {
+    const snapshot = readFileSync(join(repo, "refs", "main"), "utf8").trim();
+    return readdirSync(join(repo, "snapshots", snapshot)).some((name) => name.endsWith(".safetensors") && existsSync(join(repo, "snapshots", snapshot, name)));
+  } catch {
+    return false;
+  }
+}
+
+/** uv's official installer. It puts uv in ~/.local/bin, where findUv looks. */
+export const UV_INSTALLER = "curl -LsSf https://astral.sh/uv/install.sh | sh";
+
+/**
+ * Install uv with its official installer (HARK_UV_INSTALLER replaces the command), leaving the
+ * shell's profile alone. `onLine` gets the installer's output line by line. Returns
+ * { done, cancel() }: `done` resolves to uv's path, or rejects with why it didn't install.
+ */
+export function installUv({ env = process.env, onLine = () => {}, timeoutMs = 5 * 60_000 } = {}) {
+  const child = spawn("/bin/sh", ["-c", env.HARK_UV_INSTALLER || UV_INSTALLER], {
+    env: { ...env, UV_NO_MODIFY_PATH: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let tail = "";
+  let canceled = false;
+  const take = (chunk) => {
+    for (const line of String(chunk).split(/\r?\n/)) {
+      const clean = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
+      if (!clean) continue;
+      tail = clean;
+      onLine(clean);
+    }
+  };
+  child.stdout.on("data", take);
+  child.stderr.on("data", take);
+  const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+  timer.unref();
+  const done = new Promise((resolve, reject) => {
+    child.on("error", (err) => reject(new Error(`Couldn't run the uv installer: ${err.message}`)));
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (canceled) return reject(new Error("Canceled the uv install."));
+      const uv = findUv(env);
+      if (code === 0 && uv) return resolve(uv);
+      reject(new Error(code === 0 ? "The installer finished, but uv isn't in ~/.local/bin." : `uv didn't install${tail ? `: ${tail}` : ` (exit ${code})`}`));
+    });
+  });
+  done.catch(() => {});
+  return {
+    done,
+    cancel() {
+      canceled = true;
+      child.kill("SIGTERM");
+    },
+  };
 }
 
 /** The command that runs the worker, or null with why not. */

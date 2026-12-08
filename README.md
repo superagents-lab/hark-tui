@@ -219,12 +219,19 @@ recording uses the one picked last time, continuing one keeps its own, and the h
 | Model | Accuracy | Needs |
 |---|---|---|
 | Apple (default) | good on clear English; misses names, jargon and mixed languages | nothing: it's built into macOS |
-| Cohere Transcribe 2 | best, especially on Chinese and Chinese–English | [uv](https://docs.astral.sh/uv/) (`brew install uv`), a 2.5 GB download on first use |
-| Cohere Transcribe 2 Nano | between the two | uv, a 0.5 GB download |
+| Cohere (Transcribe 2) | best, especially on Chinese and Chinese–English | [uv](https://docs.astral.sh/uv/), a 2.5 GB download on first use |
+| Cohere Nano (Transcribe 2 Nano) | between the two | uv, a 0.5 GB download |
+
+The dialog lists a model's download size until it's on this Mac. Without uv, Start in the
+dialog becomes **Install uv & Start**: it runs uv's official installer
+(`curl -LsSf https://astral.sh/uv/install.sh | sh`), which puts uv in `~/.local/bin` and leaves
+your shell profile alone, then starts recording. `brew install uv` works too. Starting a Cohere
+recording any other way without uv (`hark start`, `hark record`) is refused rather than recorded
+without a transcript.
 
 [Cohere Transcribe 2](https://cohere.com/blog/transcribe-2) runs through
 [MLX](https://github.com/Blaizzy/mlx-audio). The first time you record with it, uv sets up Python
-and mlx-audio (once, cached) and the model downloads; hark records meanwhile and transcribes
+and mlx-audio (once, cached) and the model downloads (the transcript shows its progress); hark records meanwhile and transcribes
 what it heard once the model is ready. After that it loads in about a second.
 
 The model has no streaming mode, so hark cuts the audio at pauses: each utterance becomes a line

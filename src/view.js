@@ -1,7 +1,7 @@
 // What hark draws, from its state: the recordings list, a session (transcript and agent
 // panel), the footer's keys and the dialogs. No I/O: a view is a function of the state, so
 // tests draw any state at any size with tui's test app.
-import { Dialog, Input, Listbox, RadioGroup, Select, createMarkdown, drawMeter, scrollIntoView, split, text, truncate, widthOf } from "tui";
+import { Dialog, Input, Listbox, Select, createMarkdown, drawMeter, scrollIntoView, split, text, truncate, widthOf } from "tui";
 import { clock, duration, sanitize, wrap } from "./text.js";
 import { Buttons, Clickable, Pane, drawSpans, spansWidth } from "./ui.js";
 
@@ -592,8 +592,9 @@ function drawModal(frame, modal, ink, h) {
 
 /**
  * New recording: three separate choices, what to record, the speech model and the language
- * spoken, then Start. Enter on the audio choice starts too, so n then Enter records with the
- * defaults.
+ * spoken, each a field that opens its list below it, then Start. Start has the focus first, so
+ * n then Enter records with the defaults; Tab goes to the fields. A model that needs uv turns
+ * Start into "Install uv & Start": the dialog stays open while uv installs.
  */
 function drawRecordModal(frame, modal, ink, h) {
   const W = frame.rect.columns;
@@ -603,34 +604,50 @@ function drawRecordModal(frame, modal, ink, h) {
   const languages = modal.languages;
   const engines = modal.engines || [];
   // A list opens below its field, inside the dialog, which grows to hold it.
-  const room = H - sources.length - 12;
-  const engineRows = engines.length && modal.engineOpen ? Math.max(1, Math.min(engines.length, 8, room)) : 0;
-  const listRows = modal.languageOpen ? Math.max(1, Math.min(languages.length, 8, room)) : 0;
-  // Inside the border: a heading and the sources, a gap, the model field (and its list), a gap,
-  // the language field (and its list), a gap, the buttons.
+  const room = H - 12;
+  const rowsOf = (items, open) => (items.length && open ? Math.max(1, Math.min(items.length, 8, room)) : 0);
+  const sourceRows = rowsOf(sources, modal.sourceOpen);
+  const engineRows = rowsOf(engines, modal.engineOpen);
+  const listRows = rowsOf(languages, modal.languageOpen);
+  // A model that needs uv: Start installs it first, and a line says so (or how it's going).
+  const needsUv = Boolean(engines.find((e) => e.value === modal.engine)?.needsUv);
+  const status = modal.installing
+    ? [`Installing uv… ${modal.installLine || ""}`, ink.warn]
+    : modal.installError
+      ? [modal.installError, ink.error]
+      : needsUv
+        ? ["Installs uv (astral.sh) to ~/.local/bin.", ink.dim]
+        : null;
+  // Inside the border: each field (and its list) and a gap after it, the status line and a gap,
+  // then the buttons.
   const engineH = engines.length ? 1 + engineRows + 1 : 0;
-  const boxH = Math.min(H, 2 + 1 + sources.length + 1 + engineH + 1 + listRows + 1 + 1);
+  // Up to two lines, so an installer's error isn't cut short.
+  const statusLines = status ? wrap(status[0], boxW - 4).slice(0, 2) : [];
+  const statusH = status ? statusLines.length + 1 : 0;
+  const boxH = Math.min(H, 2 + 1 + sourceRows + 1 + engineH + 1 + listRows + 1 + statusH + 1);
   const rect = { x: Math.floor((W - boxW) / 2), y: Math.max(0, Math.floor((H - boxH) / 2)), columns: boxW, rows: boxH };
-  const start = () => h.modalDone({ source: modal.source, locale: modal.locale, engine: modal.engine });
+  const choice = { source: modal.source, locale: modal.locale, engine: modal.engine };
+  const start = () => {
+    if (modal.installing) return;
+    if (needsUv) h.installUv(choice);
+    else h.modalDone(choice);
+  };
+  const closed = { sourceOpen: false, engineOpen: false, languageOpen: false };
 
   Dialog.Root(frame, { id: "modal-record", label: modal.title, open: true, title: truncate(modal.title, boxW - 4), onOpenChange: (open) => !open && h.modalDone(null) }, (root) =>
     Dialog.Content(root, rect, (content) => {
       const box = { ...content.rect, x: content.rect.x + 1, columns: content.rect.columns - 2 };
       let y = box.y;
-      text(frame, box.x, y++, "Audio", ink.dim, box);
-      RadioGroup.Root(frame, {
+      Select.Root(frame, {
         id: "record-source",
         label: "Audio",
         items: sources,
         value: modal.source,
-        highlighted: modal.source,
-        onHighlight: (value) => h.modalChange({ source: value }),
-        onValueChange: (value, details) => {
-          h.modalChange({ source: value });
-          if (details.key?.name === "enter") start();
-        },
-      }, (group) => RadioGroup.Content(group, { x: box.x, y, columns: box.columns, rows: sources.length }));
-      y += sources.length + 1;
+        open: Boolean(modal.sourceOpen),
+        onOpenChange: (open) => h.modalChange({ ...closed, sourceOpen: open }),
+        onValueChange: (value) => h.modalChange({ source: value, sourceOpen: false }),
+      }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + sourceRows }));
+      y += 1 + sourceRows + 1;
       if (engines.length) {
         Select.Root(frame, {
           id: "record-engine",
@@ -638,7 +655,7 @@ function drawRecordModal(frame, modal, ink, h) {
           items: engines,
           value: modal.engine,
           open: Boolean(modal.engineOpen),
-          onOpenChange: (open) => h.modalChange({ engineOpen: open, languageOpen: false }),
+          onOpenChange: (open) => h.modalChange({ ...closed, engineOpen: open }),
           onValueChange: (value) => h.modalChange({ engine: value, engineOpen: false }),
         }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + engineRows }));
         y += 1 + engineRows + 1;
@@ -649,15 +666,20 @@ function drawRecordModal(frame, modal, ink, h) {
         items: languages,
         value: modal.locale,
         open: Boolean(modal.languageOpen),
-        onOpenChange: (open) => h.modalChange({ languageOpen: open, engineOpen: false }),
+        onOpenChange: (open) => h.modalChange({ ...closed, languageOpen: open }),
         onValueChange: (value) => h.modalChange({ locale: value, languageOpen: false }),
       }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + listRows }));
       y += 1 + listRows + 1;
-      const buttons = [{ value: "ok", label: "Start", primary: true }, { value: "cancel", label: "Cancel" }];
+      if (status) {
+        for (const line of statusLines) text(frame, box.x, y++, truncate(line, box.columns), status[1], box);
+        y += 1;
+      }
+      const buttons = [{ value: "ok", label: needsUv ? "Install uv & Start" : "Start", primary: true }, { value: "cancel", label: "Cancel" }];
       Buttons.Root(frame, {
         id: "dialog-buttons",
         label: "Buttons",
         items: buttons,
+        autoFocus: true,
         onPress: (value) => (value === "cancel" ? h.modalDone(null) : start()),
       }, (row) => Buttons.Row(row, { x: box.x, y, columns: box.columns, rows: 1 }));
       const used = buttons.reduce((sum, b) => sum + widthOf(`[ ${b.label} ]`) + 2, 0);
