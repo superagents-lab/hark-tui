@@ -54,9 +54,9 @@ Open hark (needs a terminal):
 
 Everything you can do in hark, an agent can do from the command line:
   hark status [--json]               Is hark open, is it recording, which session
-  hark sessions [--json]             List recordings
+  hark sessions [--json]             List recordings (--json: an array)
   hark show [<id>] [--json]          A session's details, agent posts and transcript
-  hark segments [--json]             A session's segments: the unit notes and questions are about
+  hark segments [--json]             A session's segments: the unit notes and questions are about (--json: an array)
   hark transcript [options]          Print a transcript, or one segment of it
   hark post [options] [text]         Post a result beside a session's transcript (text or stdin)
   hark notes on | off | status       Automatic notes in the open hark (a headless command per segment)
@@ -220,7 +220,7 @@ async function cmdStatus(args) {
     session: id || latest?.id || null,
     dir: id || latest ? sessionDir(id || latest.id) : null,
     lines: id ? readTranscript(id).length : latest?.lines ?? 0,
-    posts: id ? readPosts(id).length : null,
+    posts: id ? readPosts(id).length : latest?.posts ?? 0,
   };
   if (args.json) {
     console.log(JSON.stringify(info));
@@ -235,8 +235,10 @@ async function cmdStatus(args) {
 function cmdSessions(args) {
   const sessions = listSessions();
   const current = currentSession();
+  // A list that's whole when printed: one JSON array. (Transcript lines, which --follow keeps
+  // printing, are one object per line.)
   if (args.json) {
-    for (const s of sessions) console.log(JSON.stringify({ ...s, recording: s.id === current }));
+    console.log(JSON.stringify(sessions.map((s) => ({ ...s, recording: s.id === current }))));
     return;
   }
   if (!sessions.length) {
@@ -261,7 +263,7 @@ function cmdSegments(args) {
     first: seg.lines[0].text,
   }));
   if (args.json) {
-    for (const info of infos) console.log(JSON.stringify(info));
+    console.log(JSON.stringify(infos));
     return;
   }
   if (!infos.length) {

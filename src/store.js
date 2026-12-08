@@ -509,6 +509,26 @@ export function latestPost(posts, section) {
  * newest overview), then each segment's recap and the answers about it, then the rest
  * of what agents posted, then the transcript by segment.
  */
+/**
+ * Meeting notes as a part of the session's page: their first heading, which names the meeting,
+ * goes when it's the page's title already, and their headings go a level down, under "Notes".
+ */
+function nestNotes(text, title = "") {
+  const lines = String(text).trim().split("\n");
+  const first = lines[0]?.match(/^#\s+(.*?)\s*#*$/);
+  if (first && first[1].replace(/\*\*/g, "").trim() === String(title).trim()) {
+    lines.shift();
+    while (lines.length && !lines[0].trim()) lines.shift();
+  }
+  let fenced = false;
+  return lines
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+      return !fenced && /^#{1,5}\s/.test(line) ? `#${line}` : line;
+    })
+    .join("\n");
+}
+
 export function renderMarkdown(meta, lines, posts = []) {
   const out = [`# ${meta.title || `Meeting ${meta.id}`}`, ""];
   const started = meta.startedAt ? new Date(meta.startedAt).toLocaleString() : "—";
@@ -520,7 +540,7 @@ export function renderMarkdown(meta, lines, posts = []) {
   const span = (seg) => `${hhmm(seg.startAt)}–${hhmm(seg.endAt)}`;
   const heading = (post) => `${post.title || post.section} (${post.from}, ${hhmmss(post.at)})`;
   const notes = latestPost(posts, "summary") || latestPost(posts, "overview");
-  if (notes) out.push("## Notes", "", notes.text, "");
+  if (notes) out.push("## Notes", "", nestNotes(notes.text, meta.title), "");
 
   const bySegment = segments.filter((seg) => posts.some((p) => p.segment === seg.id));
   if (bySegment.length) {

@@ -128,6 +128,14 @@ test("finishing writes transcript.md with posts before the transcript", () => {
   const md = renderMarkdown(meta, readTranscript(writer.id, {}, env), readPosts(writer.id, env));
   assert.ok(md.startsWith("# Weekly"));
   assert.ok(md.indexOf("Short meeting.") < md.indexOf("Hello."));
+  // Meeting notes that name the meeting: the name isn't said twice, and their headings nest under Notes.
+  const notes = { n: 2, at: new Date().toISOString(), from: "claude", section: "summary", text: "# Weekly\n\n## Summary\nDone.\n\n```\n# not a heading\n```" };
+  const nested = renderMarkdown(meta, [], [notes]);
+  assert.equal(nested.match(/^# Weekly$/gm).length, 1);
+  assert.match(nested, /## Notes\n\n### Summary\nDone\./);
+  assert.match(nested, /```\n# not a heading\n```/);
+  // Notes titled otherwise keep their title, a level down.
+  assert.match(renderMarkdown(meta, [], [{ ...notes, text: "# Q3 review\n\nDone." }]), /## Notes\n\n## Q3 review/);
 });
 
 test("a new recording's language: the last one used, else config's, else English", () => {
