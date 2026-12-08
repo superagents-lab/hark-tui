@@ -14,12 +14,16 @@ export const COHERE_MODEL = "cohere-transcribe-2.0";
 export const COHERE_LOCALES = ["ar-SA", "de-DE", "el-GR", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR", "vi-VN", "zh-CN"];
 const LANGS = new Set(COHERE_LOCALES.map((tag) => tag.split("-")[0]));
 
-/** The settings for the engine, from config.cohere and the environment. */
-export function cohereSettings(config = {}, env = process.env) {
+/**
+ * The settings for the engine, from config.cohere and the environment. `model` is the one the
+ * recording picked (2.0 or Nano); HARK_COHERE_MODEL and cohere.model override it, for servers
+ * that name the models differently.
+ */
+export function cohereSettings(config = {}, env = process.env, { model = "" } = {}) {
   const c = config.cohere || {};
   return {
     url: env.HARK_COHERE_URL || c.url || COHERE_URL,
-    model: env.HARK_COHERE_MODEL || c.model || COHERE_MODEL,
+    model: env.HARK_COHERE_MODEL || c.model || model || COHERE_MODEL,
     apiKey: env.COHERE_API_KEY || env.CO_API_KEY || c.apiKey || "",
     language: env.HARK_COHERE_LANGUAGE || c.language || "",
     // Trial keys allow 20 requests a minute (and 1,000 a month).

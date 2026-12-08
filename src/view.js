@@ -51,6 +51,11 @@ function sourceName(source) {
   return { system: "system audio", mic: "microphone", file: "file" }[source] || source || "";
 }
 
+/** The speech model in the header: nothing for Apple's, the default. */
+function engineName(engine) {
+  return { cohere: " · Cohere", "cohere-nano": " · Cohere Nano" }[engine] || "";
+}
+
 const hm = (ms) => clock(ms).slice(0, 5);
 
 /**
@@ -340,7 +345,7 @@ function drawSession(frame, state, ink, h) {
   const [headerRow, , body, , footerRow] = split(frame.rect, "rows", [1, 1, -1, 1, 1]);
 
   // Header: the badge and language on the left; level, other recording and the name on the right.
-  drawSpans(frame, 1, 0, [span("hark", ink.brandBold), span("  "), statusBadge(state, ink), span(`  ${state.locale || ""} · ${sourceName(state.source)}`, ink.dim)], headerRow);
+  drawSpans(frame, 1, 0, [span("hark", ink.brandBold), span("  "), statusBadge(state, ink), span(`  ${state.locale || ""} · ${sourceName(state.source)}${engineName(state.engine)}`, ink.dim)], headerRow);
   const name = truncate(state.title ? sanitize(state.title) : state.sessionId || "", Math.max(10, Math.floor(W / 3)));
   const right = [
     ...(state.otherRecording ? [span("●", ink.live), span(` recording ${state.otherRecording}  `, ink.dim)] : []),
@@ -586,8 +591,9 @@ function drawModal(frame, modal, ink, h) {
 }
 
 /**
- * New recording: two separate choices, what to record and the language spoken in it, then
- * Start. Enter on the audio choice starts too, so n then Enter records with the defaults.
+ * New recording: three separate choices, what to record, the speech model and the language
+ * spoken, then Start. Enter on the audio choice starts too, so n then Enter records with the
+ * defaults.
  */
 function drawRecordModal(frame, modal, ink, h) {
   const W = frame.rect.columns;
@@ -595,13 +601,17 @@ function drawRecordModal(frame, modal, ink, h) {
   const boxW = Math.min(W - 4, 48);
   const sources = modal.sources;
   const languages = modal.languages;
-  // The language list opens below its field, inside the dialog, which grows to hold it.
-  const listRows = modal.languageOpen ? Math.max(1, Math.min(languages.length, 8, H - sources.length - 10)) : 0;
-  // Inside the border: a heading and the sources, a gap, the language field (and its list), a
-  // gap, the buttons.
-  const boxH = Math.min(H, 2 + 1 + sources.length + 1 + 1 + listRows + 1 + 1);
+  const engines = modal.engines || [];
+  // A list opens below its field, inside the dialog, which grows to hold it.
+  const room = H - sources.length - 12;
+  const engineRows = engines.length && modal.engineOpen ? Math.max(1, Math.min(engines.length, 8, room)) : 0;
+  const listRows = modal.languageOpen ? Math.max(1, Math.min(languages.length, 8, room)) : 0;
+  // Inside the border: a heading and the sources, a gap, the model field (and its list), a gap,
+  // the language field (and its list), a gap, the buttons.
+  const engineH = engines.length ? 1 + engineRows + 1 : 0;
+  const boxH = Math.min(H, 2 + 1 + sources.length + 1 + engineH + 1 + listRows + 1 + 1);
   const rect = { x: Math.floor((W - boxW) / 2), y: Math.max(0, Math.floor((H - boxH) / 2)), columns: boxW, rows: boxH };
-  const start = () => h.modalDone({ source: modal.source, locale: modal.locale });
+  const start = () => h.modalDone({ source: modal.source, locale: modal.locale, engine: modal.engine });
 
   Dialog.Root(frame, { id: "modal-record", label: modal.title, open: true, title: truncate(modal.title, boxW - 4), onOpenChange: (open) => !open && h.modalDone(null) }, (root) =>
     Dialog.Content(root, rect, (content) => {
@@ -621,13 +631,25 @@ function drawRecordModal(frame, modal, ink, h) {
         },
       }, (group) => RadioGroup.Content(group, { x: box.x, y, columns: box.columns, rows: sources.length }));
       y += sources.length + 1;
+      if (engines.length) {
+        Select.Root(frame, {
+          id: "record-engine",
+          label: "Speech model",
+          items: engines,
+          value: modal.engine,
+          open: Boolean(modal.engineOpen),
+          onOpenChange: (open) => h.modalChange({ engineOpen: open, languageOpen: false }),
+          onValueChange: (value) => h.modalChange({ engine: value, engineOpen: false }),
+        }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + engineRows }));
+        y += 1 + engineRows + 1;
+      }
       Select.Root(frame, {
         id: "record-language",
         label: "Language",
         items: languages,
         value: modal.locale,
         open: Boolean(modal.languageOpen),
-        onOpenChange: (open) => h.modalChange({ languageOpen: open }),
+        onOpenChange: (open) => h.modalChange({ languageOpen: open, engineOpen: false }),
         onValueChange: (value) => h.modalChange({ locale: value, languageOpen: false }),
       }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + listRows }));
       y += 1 + listRows + 1;

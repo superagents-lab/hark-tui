@@ -28,18 +28,37 @@ export function findCaptureBinary(env = process.env) {
   return null;
 }
 
-/** The speech engines hark can use. "apple" (default) runs on this Mac; "cohere" sends audio to Cohere Transcribe. */
-export const ENGINES = ["apple", "cohere"];
+/**
+ * The speech models a recording can use. "apple" runs on this Mac; the Cohere ones send each
+ * utterance to Cohere Transcribe (or the server in cohere.url).
+ */
+export const ENGINES = [
+  { value: "apple", label: "Apple (on this Mac)", engine: "apple" },
+  { value: "cohere", label: "Cohere Transcribe 2", engine: "cohere", model: "cohere-transcribe-2.0" },
+  { value: "cohere-nano", label: "Cohere Transcribe 2 Nano", engine: "cohere", model: "cohere-transcribe-2.0-nano" },
+];
 
+export function engineInfo(value) {
+  return ENGINES.find((e) => e.value === value) || ENGINES[0];
+}
+
+/** The flag, else HARK_ENGINE, else the settings, else Apple. Throws on a name hark doesn't know. */
 export function resolveEngine(requested, config = {}, env = process.env) {
   const engine = String(requested || env.HARK_ENGINE || config.engine || "apple").toLowerCase();
-  if (!ENGINES.includes(engine)) throw new Error(`unknown engine "${engine}" (use ${ENGINES.join(" or ")})`);
+  if (!ENGINES.some((e) => e.value === engine)) throw new Error(`unknown engine "${engine}" (use ${ENGINES.map((e) => e.value).join(", ")})`);
   return engine;
+}
+
+/** The engine menu, with what's missing to use each one. */
+export function engineItems(config = {}, env = process.env) {
+  const c = cohereSettings(config, env);
+  const keyless = !c.apiKey && c.url.includes("api.cohere.com");
+  return ENGINES.map((e) => ({ value: e.value, label: e.engine === "cohere" && keyless ? `${e.label} (needs COHERE_API_KEY)` : e.label }));
 }
 
 /** The languages the helper can transcribe, and those whose speech model is already on this Mac. */
 export function listLocales({ env = process.env, binary = findCaptureBinary(env), timeoutMs = 30_000, engine = "apple" } = {}) {
-  if (engine === "cohere") return Promise.resolve({ supported: COHERE_LOCALES, installed: COHERE_LOCALES });
+  if (engineInfo(engine).engine === "cohere") return Promise.resolve({ supported: COHERE_LOCALES, installed: COHERE_LOCALES });
   if (!binary) return Promise.reject(new Error("the hark-capture helper is missing"));
   return new Promise((resolvePromise, reject) => {
     const child = spawn(binary, ["locales"], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -94,7 +113,8 @@ export function splitEvents(buffer) {
  * Returns { emitter, pause(), resume(), stop() }.
  */
 export function startCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env), engine = "apple", config = {}, fetchImpl } = {}) {
-  if (engine === "cohere") return startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl });
+  const info = engineInfo(engine);
+  if (info.engine === "cohere") return startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl, model: info.model });
   const emitter = new EventEmitter();
   if (!binary) {
     queueMicrotask(() => {
@@ -143,8 +163,8 @@ export function startCapture({ locale, source = "system", file = null, realtime 
  * (`--engine raw`) and writes 16 kHz audio to fd 3; Cohere transcribes it utterance by
  * utterance. Status, level and pause/resume work as with the Apple engine.
  */
-function startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl }) {
-  const settings = cohereSettings(config, env);
+function startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl, model }) {
+  const settings = cohereSettings(config, env, { model });
   const emitter = new EventEmitter();
   const fail = (code, message) => {
     queueMicrotask(() => {

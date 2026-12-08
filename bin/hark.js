@@ -4,7 +4,7 @@ import { readFileSync, existsSync, watchFile } from "node:fs";
 import { release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
+import { engineInfo, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
 import { cohereSettings } from "../src/engines/cohere.js";
 import { sendControl } from "../src/control.js";
 import { NOTES_EXAMPLE } from "../src/notes.js";
@@ -22,6 +22,7 @@ import {
   loadConfig,
   parseSince,
   readDraft,
+  recentEngines,
   readMeta,
   readPosts,
   readTranscript,
@@ -74,8 +75,9 @@ Recording options (start, record):
   --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: the last one used, else en-US)
   --mic               Listen to the microphone instead of this Mac's audio
   --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
-  --engine <name>     apple (default: on this Mac, word by word) or cohere (Cohere Transcribe:
-                      a line per utterance, needs COHERE_API_KEY; see the README)
+  --engine <name>     Speech model: apple (on this Mac, word by word), cohere or cohere-nano
+                      (Cohere Transcribe 2: a line per utterance, needs COHERE_API_KEY). Default:
+                      the one used last, as in the New recording dialog
   --title <text>      Session title
   --theme dark|light  (start only)
 
@@ -394,15 +396,15 @@ function cmdDoctor() {
   const config = loadConfig();
   let engine = "apple";
   try {
-    engine = resolveEngine(null, config);
+    engine = process.env.HARK_ENGINE || config.engine ? resolveEngine(null, config) : recentEngines()[0] || "apple";
   } catch (err) {
     checks.push([false, "speech engine", err.message]);
   }
-  if (engine === "cohere") {
-    const c = cohereSettings(config);
+  if (engineInfo(engine).engine === "cohere") {
+    const c = cohereSettings(config, process.env, { model: engineInfo(engine).model });
     const keyed = Boolean(c.apiKey) || !c.url.includes("api.cohere.com");
     checks.push([keyed, "speech engine", keyed ? `cohere: ${c.model} at ${c.url}, ${c.requestsPerMinute} requests/min` : "cohere, but COHERE_API_KEY isn't set"]);
-  } else checks.push([true, "speech engine", "apple (on this Mac). `--engine cohere` or engine: \"cohere\" in the settings switches"]);
+  } else checks.push([true, "speech engine", "apple (on this Mac). Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
   const notesCommand = config.notes.command;
   if (notesCommand) {
     const bin = notesCommand.trim().split(/\s+/)[0];
@@ -461,7 +463,7 @@ async function main() {
     case "start":
       return cmdOpen(args, { start: true });
     case "record":
-      return cmdControl({ cmd: "record", continue: args.continue, locale: args.locale, source: args.mic ? "mic" : undefined, title: args.title }, args);
+      return cmdControl({ cmd: "record", continue: args.continue, locale: args.locale, source: args.mic ? "mic" : undefined, title: args.title, engine: args.engine }, args);
     case "continue":
       if (!args._[1]) fail("usage: hark continue <id>   (see `hark sessions`)");
       resolveSession(args._[1]);

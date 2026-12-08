@@ -225,12 +225,16 @@ speech that switches between languages, but it has no streaming mode: it takes a
 returns its text. So hark cuts the audio at pauses (about half a second of quiet ends an utterance;
 one longer than 12 s is cut at its quietest moment) and sends each utterance as one request.
 
+Pick the speech model in the New recording dialog (`n`): Apple, Cohere Transcribe 2, or its
+smaller Nano. A new recording uses the one picked last time, and continuing a recording keeps its
+own. The header shows which one a session used. From the command line:
+
 ```sh
 export COHERE_API_KEY=…        # a free trial key works: 20 requests a minute, 1,000 a month
-hark start --engine cohere --locale zh-CN
+hark start --engine cohere --locale zh-CN      # or cohere-nano
 ```
 
-or set `"engine": "cohere"` in the settings (`HARK_ENGINE` overrides both). Each utterance is one
+`"engine"` in the settings, or `HARK_ENGINE`, fixes the model for every new recording instead. Each utterance is one
 request, so a trial key covers about an hour or two of conversation a month. When requests fall
 behind the rate limit, hark sends the waiting utterances together (up to 30 s) instead of queueing
 them one by one.
@@ -239,7 +243,6 @@ them one by one.
 {
   "engine": "cohere",
   "cohere": {
-    "model": "cohere-transcribe-2.0",
     "language": "",
     "url": "https://api.cohere.com/v2/audio/transcriptions",
     "requestsPerMinute": 20,
@@ -249,7 +252,8 @@ them one by one.
 }
 ```
 
-- `model`: `cohere-transcribe-2.0`, or `cohere-transcribe-2.0-nano` (smaller and faster).
+- `model`: the model name to send, for a server that names them differently. Without it, the
+  one picked: `cohere-transcribe-2.0` or `cohere-transcribe-2.0-nano`.
 - `language`: the language code to send. Empty: from the recording's language (`zh-CN` → `zh`),
   `auto` for one Cohere doesn't list.
 - `url`: any server with the same multipart API, such as vLLM serving the open weights

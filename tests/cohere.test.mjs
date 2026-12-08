@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { listLocales, resolveEngine, startCapture } from "../src/capture.js";
+import { engineItems, listLocales, resolveEngine, startCapture } from "../src/capture.js";
 import { cohereLanguage, cohereSettings, createCohereTranscriber, tidyText, transcribeClip } from "../src/engines/cohere.js";
 import { Segmenter, wavFile } from "../src/engines/segmenter.js";
 
@@ -83,7 +83,15 @@ test("engines resolve from the flag, then HARK_ENGINE, then the config", () => {
   assert.equal(resolveEngine(null, { engine: "cohere" }, {}), "cohere");
   assert.equal(resolveEngine(null, { engine: "cohere" }, { HARK_ENGINE: "apple" }), "apple");
   assert.equal(resolveEngine("Cohere", {}, {}), "cohere");
+  assert.equal(resolveEngine("cohere-nano", {}, {}), "cohere-nano");
   assert.throws(() => resolveEngine("whisper", {}, {}), /unknown engine/);
+});
+
+test("the speech model menu says when Cohere needs a key", () => {
+  assert.deepEqual(engineItems({}, {}).map((e) => e.label), ["Apple (on this Mac)", "Cohere Transcribe 2 (needs COHERE_API_KEY)", "Cohere Transcribe 2 Nano (needs COHERE_API_KEY)"]);
+  assert.equal(engineItems({}, { COHERE_API_KEY: "k" })[2].label, "Cohere Transcribe 2 Nano");
+  // A server of your own needs no key.
+  assert.equal(engineItems({ cohere: { url: "http://localhost:8000/v1/audio/transcriptions" } }, {})[1].label, "Cohere Transcribe 2");
 });
 
 test("the Cohere engine lists the languages Cohere knows", async () => {
