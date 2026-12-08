@@ -33,6 +33,7 @@
     "lua",
     "native/hark-capture",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "os": [

@@ -1,0 +1,42 @@
+# Changelog
+
+## 0.1.0 (2026-12-09)
+
+The first release.
+
+### Transcripts
+
+- Live transcripts of whatever your Mac plays (system audio, no virtual audio device), the
+  microphone, or an audio file, shown as they're spoken.
+- Three speech models, all on your Mac: Apple's on-device speech recognition (the default, nothing
+  to install), and Cohere Transcribe 2 or Cohere Nano through speech.cpp, which hark installs from
+  the New recording dialog or `hark speech install`.
+- With Cohere, a second pass transcribes each group of lines again as one piece and corrects them
+  in place, with the changed words lit up for a few seconds. Segments don't move when a line is
+  revised.
+- Fillers and repetitions are left out unless `transcriptMode` is `verbatim`.
+
+### Recordings
+
+- A list of your recordings: open, continue recording into one, rename, delete (to a trash folder).
+- Each recording is split into segments of two to three minutes that end between sentences.
+  `[` and `]` pick one; both panes jump to it.
+- Files are plain JSONL and Markdown in `~/.hark`.
+
+### Notes
+
+- Automatic notes on each segment, and meeting notes when you stop, written in your language by an
+  agent you pick in the Notes dialog: Claude Code, Codex or Pi, with its model and how hard it
+  thinks (low by default). The agent runs headless, without tools. The meeting notes name the
+  recording.
+- The dialog opens the first time a recording is on screen, and with `m` after that.
+
+### Your agents
+
+- Everything in hark's screen is a command too: `hark transcript`, `show`, `segments`, `post`,
+  `record`, `pause`, `stop`, and more, so the agent you already use can read a meeting and post
+  its answer beside the transcript.
+- `hark skill install` (or `?` in hark) gives Claude Code, Codex and Pi a skill, so they read your
+  meetings with hark when you ask about one.
+- `hark mcp` serves hark's screen over MCP.
+- Rex integration: `hark rex install` adds hark to Rex's command palette.
