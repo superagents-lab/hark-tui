@@ -11,6 +11,7 @@ import { cohereNeedsSpeech, engineInfo, engineItems, listLocales, resolveEngine,
 import { changedRanges } from "./align.js";
 import { installSpeech, SPEECH, speechDir } from "./engines/local.js";
 import { serveControl } from "./control.js";
+import { installSkill, removeSkill, skillStatus } from "./skill.js";
 import { DEFAULT_EFFORT, NOTE_AGENTS, NOTE_LANGUAGES, NotesWorker, effortsFor, installed, listModels, notesRunner, testRunner } from "./notes.js";
 import {
   clearCurrent,
@@ -983,6 +984,7 @@ export async function runTui(options = {}) {
         ...(s ? [a("Open the selected recording", "enter"), a("Continue recording into it", "c"), a("Rename it", "e"), a("Delete it", "d")] : []),
         ...(rec ? [a("Back to the recording", "esc")] : []),
         a("Automatic notes", "m"),
+        ...skillAction(),
         a("Light or dark colors", "T"),
         a("Quit hark", "q"),
       ];
@@ -995,6 +997,7 @@ export async function runTui(options = {}) {
       a("Previous segment", "["),
       a("Next segment", "]"),
       a(notesOn ? "Turn automatic notes off" : "Automatic notes…", "m"),
+      ...skillAction(),
       ...(live ? [] : [a("Rename", "e"), a("Delete", "d")]),
       a(seg != null ? "Back to live" : "Back to recordings", "esc"),
       a("Light or dark colors", "T"),
@@ -1009,9 +1012,52 @@ export async function runTui(options = {}) {
       subtitle: "Click one, or press its key next time.",
       options: menuActions(),
       selected: 0,
-      onDone: (key) => key && handleKey(keyFor(key)),
+      onDone: (key) => (key === SKILL_ACTION ? skillFlow() : key && handleKey(keyFor(key))),
     };
     schedule();
+  }
+
+  // The ? menu's one action without a key: teaching the person's agents to use hark.
+  const SKILL_ACTION = "\u0000skill";
+
+  function skillAction() {
+    const agents = skillStatus(env).filter((t) => t.agent);
+    if (!agents.length) return [];
+    const missing = agents.some((t) => t.state === "missing" || t.state === "outdated");
+    return [{ label: missing ? "Teach your agents to use hark" : "Your agents know hark (skill)", hint: "", value: SKILL_ACTION }];
+  }
+
+  /**
+   * Teach your agents to use hark: say which agents get the hark skill and where it goes, then
+   * write it. When they all have it, say so and offer to take it out.
+   */
+  function skillFlow() {
+    const agents = skillStatus(env).filter((t) => t.agent);
+    const home = env.HOME || "";
+    const where = (t) => `${t.label} (${home ? t.dir.replace(home, "~") : t.dir})`;
+    const todo = agents.filter((t) => t.state === "missing" || t.state === "outdated");
+    const names = (list) => list.map((t) => t.label).join(", ").replace(/, ([^,]*)$/, " and $1");
+    if (todo.length) {
+      confirm(
+        "Teach your agents to use hark?",
+        `Adds a skill that tells them to read your meetings with hark when you ask about one: ${todo.map(where).join(", ")}. It lets them do nothing new; \`hark skill remove\` takes it out.`,
+        () => {
+          const written = installSkill(env);
+          setNotice(written.length ? `${names(written)} can read your meetings now: ask them about one.` : "Nothing to add.");
+        },
+      );
+      return;
+    }
+    const mine = agents.filter((t) => t.state === "current");
+    if (!mine.length) return setNotice("A skill named hark that hark didn't write is already there; hark leaves it alone.", true);
+    confirm(
+      "Take the hark skill out of your agents?",
+      `${mine.map(where).join(", ")} have it. Without it, they read your meetings only when you name hark.`,
+      () => {
+        const removed = removeSkill(env);
+        setNotice(`Removed the hark skill from ${names(removed)}.`);
+      },
+    );
   }
 
   function confirm(title, subtitle, action) {

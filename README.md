@@ -122,34 +122,54 @@ older ones: a new segment at the first line past two minutes, sentence or not.
 
 ## Automatic notes
 
-Set a headless agent command in `~/.hark/config.json`:
+The first time a recording is on screen, hark asks how to write notes, in a dialog like New
+recording's; after that, `m` opens it (or `?`, then Automatic notes):
 
-```json
-{ "notes": { "command": "claude -p --model haiku --tools \"\" --strict-mcp-config --no-session-persistence", "auto": true } }
-```
+- **Written by**: Claude Code, Codex or Pi, whichever are installed. hark runs it headless and
+  without tools (Codex in a read-only sandbox, as it has no switch for none).
+- **Model**: as the agent lists them (Codex and Pi say which they have; for Claude Code, `haiku`,
+  `sonnet` and `opus`, each the newest of its kind, `haiku` by default), or **Other…** to type one.
+- **Thinking**: how hard it thinks, as the agent names it (Claude Code's `--effort`, Pi's
+  `--thinking`, and Codex's reasoning effort, which depends on the model). `low` by default: notes
+  don't need more, and more makes each segment's notes slower.
+- **Notes in**: the language to write them in; your system's by default. For a meeting in another
+  language, that makes the notes a translation too.
+- **Take notes in every recording**.
 
-Press `m` (or run `hark notes on`) and, for each finished segment, hark runs the command once: the
+**Test** asks the agent for a one-word reply, so a missing sign-in shows up there, not on every
+segment. **Start notes** keeps the settings and starts notes in this recording; **Cancel** leaves
+them off. With notes on, `m` turns them off.
+
+With notes on, for each finished segment hark runs the agent once: the
 segment's transcript (with the notes on the segments before it, for context) on stdin, the
 instructions as its last argument. What it prints becomes the segment's notes. Each of these runs is
 small, so a long meeting doesn't make them slower. When the recording stops, one more run reads the
 whole transcript, with the segments' notes as an outline, and writes the meeting notes; their first
-heading becomes the recording's title, unless you named it. With `"auto": true`, notes start with
-every recording.
+heading becomes the recording's title, unless you named it.
 
-Notes come a little after each segment ends: they're notes, not subtitles. Use a fast, cheap model,
-and **give the command no tools** (`--tools ""` for Claude Code): it reads what other people said, and
-nothing they say should be able to run anything. Any command that reads stdin and prints text works,
-e.g. `codex exec` with a read-only sandbox.
+Notes come a little after each segment ends: they're notes, not subtitles. A run takes a few seconds
+with a small model (Claude Haiku about 8, Codex about 18). The agent gets no tools: it reads what
+other people said, and nothing they say should be able to run anything.
 
-## How hark talks to your agent
+## Asking your agent
 
-For automatic notes hark runs only the command you configured. Your questions go to the agent
-you're already working with, never to a new one: when you press `a`, `t`, `s` or `i`:
+hark runs no agent besides the one writing notes, and types nothing into other panes. To ask
+about a meeting, ask the agent you work with, in your words: "what did we decide about pricing?",
+"list the action items". It reads the meeting with hark's commands (below), answers you there,
+where you can ask more, and can post its result beside the transcript with `hark post`.
 
-1. **Inside [Rex](https://www.superlogical.com/rex)**: hark types a one-line request into your
-   agent's pane. The request tells the agent how to read the transcript and how to post the result
-   back. The first time, hark asks which pane is your agent.
-2. **Anywhere else**: hark copies the request to the clipboard for you to paste into your agent.
+For your agent to know about hark without being told, give it hark's skill:
+
+```sh
+hark skill install     # Claude Code, Codex and Pi, whichever are installed
+hark skill status
+hark skill remove
+```
+
+or, in hark, `?` and then **Teach your agents to use hark**. The skill goes in each agent's own
+skills folder (`~/.claude/skills/hark`, `~/.codex/skills/hark`, `~/.pi/agent/skills/hark`). It tells
+them when to read a meeting and how; it lets them do nothing they couldn't before, and they still
+ask you before running a command, as they always do.
 
 ## Everything in hark is a command too
 

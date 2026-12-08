@@ -9,6 +9,7 @@ import { cohereSettings } from "../src/engines/cohere.js";
 import { findSpeech, installSpeech, modelDownloaded, SPEECH } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
 import { NOTE_AGENTS, installed, notesRunner } from "../src/notes.js";
+import { installSkill, removeSkill, skillStatus } from "../src/skill.js";
 import { findSegment, isClosed, rulesFor, segmentInfo, segmentLines } from "../src/segments.js";
 import { installRex, uninstallRex } from "../src/install.js";
 import {
@@ -45,7 +46,8 @@ function printHelp() {
   console.log(`hark ${pkg.version}: live meeting transcripts in your terminal, for you and your agents.
 
 Transcription runs on this Mac. Notes on each segment come from an agent you choose; for
-anything else, ask your own agent, which reads the meeting with the commands below.
+anything else, ask your own agent, which reads the meeting with the commands below
+(\`hark skill install\` teaches Claude Code, Codex and Pi to).
 
 Open hark (needs a terminal):
   hark                               Your recordings: open, continue, rename, delete
@@ -71,6 +73,7 @@ Setup:
   hark locales                       Languages speech recognition supports here
   hark doctor                        Check macOS, the capture helper, and the speech model
   hark speech install                Install speech.cpp, which runs the Cohere models
+  hark skill install | remove        Teach your agents (Claude Code, Codex, Pi) to read meetings with hark
   hark rex install | uninstall       Add or remove hark actions in Rex's command palette
 
 Recording options (start, record):
@@ -303,6 +306,30 @@ function cmdDelete(args) {
   console.log(`Moved ${id} to ${dest}.`);
 }
 
+/** hark skill install | remove | status: teach the agents installed here to read meetings with hark. */
+function cmdSkill(action) {
+  const where = (t) => `${t.label} (${t.dir.replace(process.env.HOME || "~", "~")})`;
+  if (action === "install") {
+    const written = installSkill();
+    const status = skillStatus().filter((t) => t.agent);
+    if (!status.length) return console.log("No Claude Code, Codex or Pi here to teach hark to.");
+    for (const t of written) console.log(`✓ ${where(t)}`);
+    for (const t of status.filter((t) => t.state === "other")) console.log(`✗ ${where(t)}: a skill named hark that hark didn't write is there; left as it is`);
+    if (!written.length) console.log("Your agents already have the hark skill.");
+    else console.log("Ask them about your meetings now: they read them with hark.");
+    return;
+  }
+  if (action === "remove") {
+    const removed = removeSkill();
+    for (const t of removed) console.log(`Removed ${where(t)}`);
+    if (!removed.length) console.log("No agent has hark's skill.");
+    return;
+  }
+  if (action !== "status") fail("usage: hark skill install | remove | status");
+  const words = { current: "installed", outdated: "an older version: `hark skill install` updates it", missing: "not installed", other: "a skill named hark that hark didn't write" };
+  for (const t of skillStatus()) console.log(`${t.label}: ${t.agent ? words[t.state] : "not on this Mac"}${t.agent && t.state !== "missing" ? ` (${t.dir})` : ""}`);
+}
+
 async function cmdNotes(action, args) {
   let reply;
   try {
@@ -416,6 +443,11 @@ function cmdDoctor() {
     const agents = NOTE_AGENTS.filter((a) => installed(a.bin)).map((a) => a.label);
     checks.push([true, "automatic notes", `not set up: press m in hark to choose who writes them${agents.length ? ` (found ${agents.join(", ")})` : ""}`]);
   }
+  const skills = skillStatus().filter((t) => t.agent);
+  const missing = skills.filter((t) => t.state !== "current");
+  if (skills.length) {
+    checks.push([true, "agent skill", missing.length ? `not in ${missing.map((t) => t.label).join(", ")}: run \`hark skill install\` so they know to read meetings with hark` : `in ${skills.map((t) => t.label).join(", ")}`]);
+  }
   checks.push([true, "data folder", harkHome()]);
   for (const [ok, name, detail] of checks) console.log(`${ok ? "✓" : "✗"} ${name}${detail ? `: ${detail}` : ""}`);
   process.exitCode = checks.every(([ok]) => ok) ? 0 : 1;
@@ -524,6 +556,8 @@ async function main() {
     }
     case "help":
       return printHelp();
+    case "skill":
+      return cmdSkill(args._[1] || "status");
     case "rex": {
       const sub = args._[1];
       if (sub === "install") {
