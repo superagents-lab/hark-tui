@@ -4,7 +4,9 @@ import { readFileSync, existsSync, watchFile } from "node:fs";
 import { release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findCaptureBinary, platformProblem } from "../src/capture.js";
+import { engineInfo, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
+import { cohereSettings } from "../src/engines/cohere.js";
+import { findUv, MLX_AUDIO } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
 import { NOTES_EXAMPLE } from "../src/notes.js";
 import { findSegment, isClosed, segmentInfo, segmentLines } from "../src/segments.js";
@@ -21,6 +23,7 @@ import {
   loadConfig,
   parseSince,
   readDraft,
+  recentEngines,
   readMeta,
   readPosts,
   readTranscript,
@@ -73,6 +76,10 @@ Recording options (start, record):
   --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: the last one used, else en-US)
   --mic               Listen to the microphone instead of this Mac's audio
   --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
+  --engine <name>     Speech model, all on this Mac: apple, cohere or cohere-nano (Cohere
+                      Transcribe 2 through MLX: more accurate, needs uv; the model downloads on
+                      first use). Default:
+                      the one used last, as in the New recording dialog
   --title <text>      Session title
   --theme dark|light  (start only)
 
@@ -388,7 +395,19 @@ function cmdDoctor() {
       checks.push([false, "speech recognition", (listed.stderr || "could not query").trim()]);
     }
   }
-  const notesCommand = loadConfig().notes.command;
+  const config = loadConfig();
+  let engine = "apple";
+  try {
+    engine = process.env.HARK_ENGINE || config.engine ? resolveEngine(null, config) : recentEngines()[0] || "apple";
+  } catch (err) {
+    checks.push([false, "speech engine", err.message]);
+  }
+  if (engineInfo(engine).engine === "cohere") {
+    const c = cohereSettings(config, process.env, { model: engineInfo(engine).model });
+    const runner = c.python || findUv();
+    checks.push([Boolean(runner), "speech engine", runner ? `${engine}: ${c.model} with ${c.python ? c.python : `uv (${MLX_AUDIO})`}` : `${engine}, but uv isn't installed (brew install uv), and HARK_PYTHON isn't set`]);
+  } else checks.push([true, "speech engine", "apple. Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
+  const notesCommand = config.notes.command;
   if (notesCommand) {
     const bin = notesCommand.trim().split(/\s+/)[0];
     const found = spawnSync("/bin/sh", ["-c", `command -v ${JSON.stringify(bin)}`], { encoding: "utf8" });
@@ -419,6 +438,7 @@ async function cmdOpen(args, { start }) {
     source: args.mic ? "mic" : "",
     file: args.file ? resolve(args.file) : null,
     realtime: Boolean(args.realtime),
+    engine: args.engine,
     title: args.title,
     theme: args.theme,
     entry: entryPath,
@@ -437,7 +457,7 @@ async function main() {
   if (args.version) return console.log(pkg.version);
   if (args.help) return printHelp();
   // Recording options without a command (`hark --locale en-US`) mean start.
-  const startFlags = ["locale", "mic", "file", "title", "continue", "realtime"].some((k) => args[k] != null);
+  const startFlags = ["locale", "mic", "file", "title", "continue", "realtime", "engine"].some((k) => args[k] != null);
   const command = args._[0] || (startFlags ? "start" : "open");
   switch (command) {
     case "open":
@@ -445,7 +465,7 @@ async function main() {
     case "start":
       return cmdOpen(args, { start: true });
     case "record":
-      return cmdControl({ cmd: "record", continue: args.continue, locale: args.locale, source: args.mic ? "mic" : undefined, title: args.title }, args);
+      return cmdControl({ cmd: "record", continue: args.continue, locale: args.locale, source: args.mic ? "mic" : undefined, title: args.title, engine: args.engine }, args);
     case "continue":
       if (!args._[1]) fail("usage: hark continue <id>   (see `hark sessions`)");
       resolveSession(args._[1]);

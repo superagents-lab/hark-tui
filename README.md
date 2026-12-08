@@ -211,6 +211,47 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 - `agent.block`: the Rex pane to send requests to, instead of asking.
 - `agent.submit`: press Return after typing the request into the agent's pane.
 
+## Speech models
+
+Everything runs on your Mac. Pick the speech model in the New recording dialog (`n`); a new
+recording uses the one picked last time, continuing one keeps its own, and the header names it.
+
+| Model | Accuracy | Needs |
+|---|---|---|
+| Apple (default) | good on clear English; misses names, jargon and mixed languages | nothing: it's built into macOS |
+| Cohere Transcribe 2 | best, especially on Chinese and Chinese–English | [uv](https://docs.astral.sh/uv/) (`brew install uv`), a 2.5 GB download on first use |
+| Cohere Transcribe 2 Nano | between the two | uv, a 0.5 GB download |
+
+[Cohere Transcribe 2](https://cohere.com/blog/transcribe-2) runs through
+[MLX](https://github.com/Blaizzy/mlx-audio). The first time you record with it, uv sets up Python
+and mlx-audio (once, cached) and the model downloads; hark records meanwhile and transcribes
+what it heard once the model is ready. After that it loads in about a second.
+
+The model has no streaming mode, so hark cuts the audio at pauses: each utterance becomes a line
+when it ends, and while someone is still talking, the utterance so far is transcribed again every
+second for the draft. On an M-series Mac that takes 0.05–0.2 s each time.
+
+From the command line, `hark start --engine cohere` (or `cohere-nano`, `apple`); `"engine"` in the
+settings, or `HARK_ENGINE`, fixes it for every new recording.
+
+```json
+{
+  "cohere": {
+    "language": "",
+    "draftEveryMs": 1000,
+    "python": "",
+    "model": "",
+    "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 12000 }
+  }
+}
+```
+
+- `language`: the language to transcribe. Empty: from the recording's language (`zh-CN` → `zh`),
+  `auto` for one Cohere doesn't list.
+- `draftEveryMs`: how often the draft refreshes; 0 for no draft (lines only).
+- `python`: a Python that has mlx-audio, instead of uv (or `HARK_PYTHON`).
+- `model`: another MLX checkpoint of the model (a Hugging Face repo or a folder).
+
 ## Rex
 
 ```sh

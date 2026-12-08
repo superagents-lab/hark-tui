@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
-import { listLocales, startCapture } from "./capture.js";
+import { engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
 import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
 import {
@@ -30,6 +30,7 @@ import {
   setCurrent,
   defaultLocale as lastLocale,
   localeLabel,
+  recentEngines,
   recentLocales,
 } from "./store.js";
 import { findSegment, segmentLines } from "./segments.js";
@@ -100,6 +101,15 @@ export const harkAgent = () => agentServer({ name: "hark", allow: () => true });
 export async function runTui(options = {}) {
   const env = options.env || process.env;
   const config = loadConfig(env);
+  // The speech model asked for with --engine, HARK_ENGINE or the settings; without any, a new
+  // recording uses the one picked last time (see defaultEngine).
+  let askedEngine = null;
+  let engineProblem = "";
+  try {
+    if (options.engine || env.HARK_ENGINE || config.engine) askedEngine = resolveEngine(options.engine, config, env);
+  } catch (err) {
+    engineProblem = err.message;
+  }
   const cmd = harkCommand({ entry: options.entry, env });
 
   let dark = options.theme === "light" ? false : options.theme === "dark" ? true : await detectDark();
@@ -148,6 +158,7 @@ export async function runTui(options = {}) {
       title: viewing.meta.title || "",
       locale: live ? rec.locale : viewing.meta.locale,
       source: live ? rec.source : viewing.meta.source,
+      engine: live ? rec.engine : viewing.meta.engine || "apple",
       phase: live ? rec.phase : "ended",
       downloadPercent: live ? rec.downloadPercent : 0,
       startedAt: live ? rec.startedAt : null,
@@ -261,18 +272,27 @@ export async function runTui(options = {}) {
     return lastLocale(config, env);
   }
 
-  // What speech recognition supports here, asked once in the background for the language list.
-  let locales = null;
-  listLocales({ env }).then((found) => {
-    locales = found;
+  /** The speech model a new recording uses: the one asked for, else the last one picked, else Apple. */
+  function defaultEngine() {
+    if (askedEngine) return askedEngine;
+    const last = recentEngines(env)[0];
+    return last && engineInfo(last).value === last ? last : "apple";
+  }
+
+  // The languages each engine supports, for the language list. Apple's come from the helper,
+  // asked once in the background.
+  const locales = { apple: null };
+  listLocales({ env, engine: "apple" }).then((found) => {
+    locales.apple = found;
     if (ui.modal?.kind === "record") {
-      ui.modal.languages = languageItems(ui.modal.locale);
+      ui.modal.languages = languageItems(ui.modal.locale, ui.modal.engine);
       schedule();
     }
   }, () => {});
+  listLocales({ engine: "cohere" }).then((found) => (locales.cohere = found));
 
   /** Start a new session, or continue `continueId`. Throws if one is already recording. */
-  function startRecording({ continueId = null, locale = "", source = "", file = null, realtime = false, title = "" } = {}) {
+  function startRecording({ continueId = null, locale = "", source = "", file = null, realtime = false, title = "", engine = "" } = {}) {
     if (rec) throw new Error(`Already recording ${rec.id}. Stop it first (x, or \`hark stop\`).`);
     const other = currentSession(env);
     if (other) throw new Error(`Session ${other} is recording in another hark. Stop that one first.`);
@@ -282,11 +302,14 @@ export async function runTui(options = {}) {
       const meta = writer.meta();
       locale = locale || meta.locale || defaultLocale();
       source = source || (meta.source === "mic" ? "mic" : "system");
+      // More of the same meeting: the same speech model, unless one was asked for.
+      engine = engine || askedEngine || meta.engine || "apple";
       file = null;
     } else {
       locale = locale || defaultLocale();
       source = file ? "file" : source || "system";
-      writer = createSession({ title: title || (file ? basename(file) : ""), locale, source }, env);
+      engine = engine || defaultEngine();
+      writer = createSession({ title: title || (file ? basename(file) : ""), locale, source, engine }, env);
     }
     setCurrent(writer.id, env);
     const r = {
@@ -294,6 +317,7 @@ export async function runTui(options = {}) {
       writer,
       locale,
       source,
+      engine,
       file,
       phase: "preparing",
       downloadPercent: 0,
@@ -309,7 +333,8 @@ export async function runTui(options = {}) {
     };
     rec = r;
     if (!recorded.includes(r.id)) recorded.push(r.id);
-    r.capture = startCapture({ locale, source, file, realtime, env });
+    if ((writer.meta().engine || "apple") !== engine) writer.updateMeta({ engine });
+    r.capture = startCapture({ locale, source, file, realtime, env, engine, config });
     r.capture.emitter.on("event", (event) => onCaptureEvent(r, event));
     r.capture.emitter.on("exit", (code, stderr) => onCaptureExit(r, code, stderr));
     showSession(r.id);
@@ -415,10 +440,11 @@ export async function runTui(options = {}) {
     r.stopping = new Promise((resolve) => (r.stopped = resolve));
     r.phase = "stopping";
     r.capture.stop();
+    // Cohere may still be transcribing the last utterances (or still loading its model).
     r.killTimer = setTimeout(() => {
       r.capture.kill();
       setTimeout(() => endRecording(r), 2000).unref();
-    }, 8000);
+    }, engineInfo(r.engine).engine === "cohere" ? 30_000 : 8000);
     schedule();
     return r.stopping;
   }
@@ -432,9 +458,10 @@ export async function runTui(options = {}) {
     }
   }
 
-  /** New recording: what to record, and the language spoken in it (the last one picked). */
+  /** New recording: what to record, the speech model, and the language (the last ones picked). */
   function chooseNewRecording() {
     const locale = defaultLocale();
+    const engine = defaultEngine();
     ui.modal = {
       kind: "record",
       title: "New recording",
@@ -443,18 +470,22 @@ export async function runTui(options = {}) {
         { value: "mic", label: "Microphone" },
       ],
       source: "system",
+      engine,
+      engines: engineItems(config, env),
+      engineOpen: false,
       locale,
-      languages: languageItems(locale),
+      languages: languageItems(locale, engine),
       languageOpen: false,
       onDone: (choice) => choice && tryStart(choice),
     };
     schedule();
   }
 
-  /** The languages speech recognition supports here, the ones used before first. */
-  function languageItems(current) {
-    const recent = recentLocales(env);
-    const rest = (locales?.supported || []).filter((tag) => !recent.includes(tag)).sort((a, b) => localeLabel(a).localeCompare(localeLabel(b)));
+  /** The languages the engine supports, the ones used before first. */
+  function languageItems(current, engine = "apple") {
+    const supported = locales[engineInfo(engine).engine]?.supported;
+    const recent = recentLocales(env).filter((tag) => !supported || supported.includes(tag));
+    const rest = (supported || []).filter((tag) => !recent.includes(tag)).sort((a, b) => localeLabel(a).localeCompare(localeLabel(b)));
     const tags = [...new Set([...recent, current, ...rest])];
     return tags.map((tag) => ({ value: tag, label: localeLabel(tag) }));
   }
@@ -732,7 +763,7 @@ export async function runTui(options = {}) {
       }
       case "record": {
         ui.modal = null;
-        const id = startRecording({ continueId: req.continue || null, locale: req.locale || "", source: req.source || "", title: req.title || "" });
+        const id = startRecording({ continueId: req.continue || null, locale: req.locale || "", source: req.source || "", title: req.title || "", engine: req.engine ? resolveEngine(req.engine, {}, {}) : "" });
         return { ok: true, session: id, continued: Boolean(req.continue) };
       }
       default:
@@ -795,7 +826,11 @@ export async function runTui(options = {}) {
       schedule();
     },
     modalChange: (patch) => {
-      if (ui.modal) Object.assign(ui.modal, patch);
+      if (ui.modal) {
+        Object.assign(ui.modal, patch);
+        // Another speech model may know other languages.
+        if (patch.engine && ui.modal.kind === "record") ui.modal.languages = languageItems(ui.modal.locale, patch.engine);
+      }
       schedule();
     },
     modalHighlight: (index) => {
@@ -1011,9 +1046,10 @@ export async function runTui(options = {}) {
   }
   refreshLibrary();
   if (options.continueId || options.start) {
-    const started = tryStart({ continueId: options.continueId, locale: options.locale, source: options.source, file: options.file, realtime: options.realtime, title: options.title });
+    const started = tryStart({ continueId: options.continueId, locale: options.locale, source: options.source, file: options.file, realtime: options.realtime, title: options.title, engine: askedEngine || "" });
     if (!started) showLibrary();
   }
+  if (engineProblem) setNotice(`${engineProblem}. Using Apple's recognizer.`, true);
   if (!control && options.control !== false) setNotice("Another hark is open: `hark stop`, `hark pause` and `hark record` go to that one.", true);
   schedule();
   if (options.onApp) options.onApp(app, { quit: () => quit({ ask: false }) });

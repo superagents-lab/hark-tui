@@ -131,6 +131,18 @@ export function recentLocales(env = process.env) {
   return out;
 }
 
+/** The speech models earlier recordings used, newest first, each once ("apple" for older ones). */
+export function recentEngines(env = process.env) {
+  const dir = sessionsDir(env);
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const id of readdirSync(dir).sort().reverse()) {
+    const engine = readJson(join(dir, id, "meta.json"), {}).engine || "apple";
+    if (!out.includes(engine)) out.push(engine);
+  }
+  return out;
+}
+
 /** The language a new recording listens for: the last one picked, else config's, else English. */
 export function defaultLocale(config = {}, env = process.env) {
   return recentLocales(env)[0] || config.locale || DEFAULT_LOCALE;
@@ -157,11 +169,11 @@ export function openSession(id, env = process.env) {
   return new SessionWriter(id, env);
 }
 
-export function createSession({ title = "", locale, source }, env = process.env) {
+export function createSession({ title = "", locale, source, engine = "apple" }, env = process.env) {
   const id = newSessionId(new Date(), env);
   const dir = sessionDir(id, env);
   mkdirSync(dir, { recursive: true });
-  const meta = { id, title, locale, source, startedAt: null, endedAt: null, createdAt: new Date().toISOString() };
+  const meta = { id, title, locale, source, engine, startedAt: null, endedAt: null, createdAt: new Date().toISOString() };
   writeJsonAtomic(join(dir, "meta.json"), meta);
   writeFileSync(join(dir, "transcript.jsonl"), "");
   return new SessionWriter(id, env);
