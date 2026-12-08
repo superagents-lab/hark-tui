@@ -211,6 +211,53 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 - `agent.block`: the Rex pane to send requests to, instead of asking.
 - `agent.submit`: press Return after typing the request into the agent's pane.
 
+## Speech engines
+
+hark transcribes with Apple's on-device recognizer unless you pick another engine:
+
+| Engine | How text arrives | Audio goes | Needs |
+|---|---|---|---|
+| `apple` (default) | word by word, as it's spoken | nowhere: it stays on this Mac | nothing |
+| `cohere` | a line per utterance, about a pause plus one round trip after it ends | to Cohere (or your own server) | `COHERE_API_KEY` |
+
+[Cohere Transcribe 2](https://cohere.com/blog/transcribe-2) is more accurate on Chinese and on
+speech that switches between languages, but it has no streaming mode: it takes a whole clip and
+returns its text. So hark cuts the audio at pauses (about half a second of quiet ends an utterance;
+one longer than 12 s is cut at its quietest moment) and sends each utterance as one request.
+
+```sh
+export COHERE_API_KEY=…        # a free trial key works: 20 requests a minute, 1,000 a month
+hark start --engine cohere --locale zh-CN
+```
+
+or set `"engine": "cohere"` in the settings (`HARK_ENGINE` overrides both). Each utterance is one
+request, so a trial key covers about an hour or two of conversation a month. When requests fall
+behind the rate limit, hark sends the waiting utterances together (up to 30 s) instead of queueing
+them one by one.
+
+```json
+{
+  "engine": "cohere",
+  "cohere": {
+    "model": "cohere-transcribe-2.0",
+    "language": "",
+    "url": "https://api.cohere.com/v2/audio/transcriptions",
+    "requestsPerMinute": 20,
+    "draftEveryMs": 0,
+    "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 12000 }
+  }
+}
+```
+
+- `model`: `cohere-transcribe-2.0`, or `cohere-transcribe-2.0-nano` (smaller and faster).
+- `language`: the language code to send. Empty: from the recording's language (`zh-CN` → `zh`),
+  `auto` for one Cohere doesn't list.
+- `url`: any server with the same multipart API, such as vLLM serving the open weights
+  (`…/v1/audio/transcriptions`); no key needed then. `HARK_COHERE_URL` and `HARK_COHERE_MODEL`
+  override.
+- `draftEveryMs`: also re-send the utterance in progress this often, for text before it ends. Each
+  one is a request; leave it at 0 on a trial key.
+
 ## Rex
 
 ```sh
