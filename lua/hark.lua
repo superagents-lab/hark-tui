@@ -30,7 +30,7 @@ function M.setup(opts)
     end
   end
 
-  -- hark goes beside the focused pane (your agent), so requests can be typed into it.
+  -- hark goes beside the focused pane (your agent), which can read the meeting with `hark`.
   local function open_beside(ctx, label, command)
     local_only(ctx)
     local layout = { block = { flavor = SHELL, label = label, options = { command = command } } }

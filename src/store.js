@@ -9,7 +9,9 @@
 //       meta.json                 { id, title, locale, source, startedAt, endedAt,
 //                                   runs: [{ startedAt, endedAt, pausedMs, pausedAt }] }
 //                                   one per recording run; pauses don't count as recorded
-//       transcript.jsonl          finalized lines: { n, at, startMs, endMs, text }
+//       transcript.jsonl          finalized lines: { n, at, startMs, endMs, text }; a line
+//                                   transcribed again comes again with the same n, its new
+//                                   text and revisedAt (readTranscript keeps the newest)
 //       draft.json                the words still being recognized (overwritten)
 //       posts.jsonl               agent results: { n, at, from, section, title, text, segment }
 //       transcript.md             written when the session ends
@@ -49,6 +51,16 @@ function writeJsonAtomic(file, value) {
   renameSync(tmp, file);
 }
 
+/**
+ * The lines of a transcript file: one per n, in order, each with its newest text. A revision is
+ * appended as the line again, so the first text stays in the file.
+ */
+function linesOf(records) {
+  const byN = new Map();
+  for (const r of records) byN.set(r.n, byN.has(r.n) ? { ...byN.get(r.n), ...r } : r);
+  return [...byN.values()];
+}
+
 function readJsonl(file) {
   if (!existsSync(file)) return [];
   const out = [];
@@ -69,10 +81,11 @@ function readJsonl(file) {
 export const DEFAULT_CONFIG = {
   locale: "",
   replyLanguage: "",
-  translateTo: "",
-  agent: { block: "", submit: true },
-  // Automatic notes: a headless command run once per finished segment (see notes.js).
-  notes: { command: "", auto: false },
+  // Automatic notes, run once per finished segment (see notes.js): one of the agents hark knows
+  // (agent, model: "" for its default, effort: how hard it thinks), whether every recording takes
+  // them (auto), and whether hark has asked about them (asked: it does once, the first time a
+  // recording is on screen).
+  notes: { agent: "", model: "", effort: "low", command: "", auto: false, asked: false },
 };
 
 export function configPath(env = process.env) {
@@ -84,9 +97,23 @@ export function loadConfig(env = process.env) {
   return {
     ...DEFAULT_CONFIG,
     ...raw,
-    agent: { ...DEFAULT_CONFIG.agent, ...(raw.agent || {}) },
     notes: { ...DEFAULT_CONFIG.notes, ...(raw.notes || {}) },
   };
+}
+
+/**
+ * Change settings in config.json, keeping what's there: each key of `patch` merges into the
+ * object of that name, or replaces a plain value. Returns the settings as loadConfig reads them.
+ */
+export function saveConfig(patch, env = process.env) {
+  const file = configPath(env);
+  const raw = readJson(file, {}) || {};
+  for (const [key, value] of Object.entries(patch)) {
+    raw[key] = value && typeof value === "object" && !Array.isArray(value) ? { ...(raw[key] || {}), ...value } : value;
+  }
+  mkdirSync(harkHome(env), { recursive: true });
+  writeJsonAtomic(file, raw);
+  return loadConfig(env);
 }
 
 /** The language agents should answer in, from config or the system locale. */
@@ -101,6 +128,11 @@ export function languageName(tag) {
     // fall through
   }
   return "English";
+}
+
+/** The language notes are written in: config.replyLanguage, else this Mac's. */
+export function replyLanguage(config = {}) {
+  return config.replyLanguage || languageName(systemLocale());
 }
 
 export function systemLocale() {
@@ -184,8 +216,9 @@ export class SessionWriter {
     this.id = id;
     this.env = env;
     this.dir = sessionDir(id, env);
-    this.count = readJsonl(join(this.dir, "transcript.jsonl")).length;
+    this.count = linesOf(readJsonl(join(this.dir, "transcript.jsonl"))).reduce((n, line) => Math.max(n, line.n || 0), 0);
     this.audioStartedAt = null;
+    this.recent = new Map(); // lines written by this run, by n, for revisions
   }
 
   meta() {
@@ -236,6 +269,18 @@ export class SessionWriter {
       text: clean,
     };
     appendFileSync(join(this.dir, "transcript.jsonl"), JSON.stringify(line) + "\n");
+    this.recent.set(line.n, line);
+    return line;
+  }
+
+  /** Line n was transcribed again: append it with its new text. Returns the line, or null. */
+  reviseLine(n, text) {
+    const clean = String(text || "").trim();
+    const before = this.recent.get(n) || readTranscript(this.id, {}, this.env).find((l) => l.n === n);
+    if (!clean || !before || clean === before.text) return null;
+    const line = { ...before, text: clean, revisedAt: new Date().toISOString() };
+    appendFileSync(join(this.dir, "transcript.jsonl"), JSON.stringify(line) + "\n");
+    this.recent.set(n, line);
     return line;
   }
 
@@ -337,7 +382,7 @@ export function listSessions(env = process.env) {
     .reverse()
     .map((id) => {
       const meta = readJson(join(dir, id, "meta.json"), {});
-      const lines = readJsonl(join(dir, id, "transcript.jsonl"));
+      const lines = linesOf(readJsonl(join(dir, id, "transcript.jsonl")));
       const posts = readJsonl(join(dir, id, "posts.jsonl"));
       return {
         ...meta,
@@ -412,7 +457,7 @@ export function parseSince(value, now = Date.now()) {
 }
 
 export function readTranscript(id, { since = null, after = 0 } = {}, env = process.env) {
-  const lines = readJsonl(join(sessionDir(id, env), "transcript.jsonl"));
+  const lines = linesOf(readJsonl(join(sessionDir(id, env), "transcript.jsonl")));
   return lines.filter((line) => line.n > after && (since == null || Date.parse(line.at) >= since));
 }
 

@@ -3,7 +3,8 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { NotesWorker, buildRecapPrompt, buildSummaryPrompt, commandName, nextJob, runNotesCommand, titleOf } from "../src/notes.js";
+import { NotesWorker, buildRecapPrompt, buildSummaryPrompt, commandName, nextJob, effortsFor, notesRunner, parseCodexModels, parsePiModels, runNotesCommand, testRunner, titleOf } from "../src/notes.js";
+import { loadConfig, saveConfig } from "../src/store.js";
 import { appendPost, createSession, readMeta, readPosts, renameSession } from "../src/store.js";
 
 const t0 = Date.parse("2026-12-05T10:00:00Z");
@@ -24,6 +25,14 @@ test("recaps go segment by segment, only for finished segments", () => {
   // ...and finished after a long silence, or when recording stops.
   assert.equal(nextJob({ ...live, now: t0 + 200_000, posts: [post(1, "recap", { segment: 1 }), post(2, "recap", { segment: 2 })] }).segment, 3);
   assert.equal(nextJob({ ...live, skip: new Set(["recap:1"]) }).segment, 2);
+});
+
+test("a segment's notes wait for its lines' second pass", () => {
+  const live = { lines, posts: [], live: true, now: t0 + 170_000 };
+  // Line 2 (segment 1) may still change: nothing yet.
+  assert.equal(nextJob({ ...live, pendingFrom: 2 }), null);
+  // Only line 3 on (segment 2) may: segment 1 can go.
+  assert.equal(nextJob({ ...live, pendingFrom: 3 }).segment, 1);
 });
 
 test("a recap sees the recaps before it; nothing else while live; meeting notes once it stops", () => {
@@ -58,7 +67,7 @@ test("prompts keep the transcript as material, not instructions", () => {
 });
 
 test("titleOf reads the meeting notes' first heading", () => {
-  assert.equal(titleOf("# 消费板块周会：2027 复苏与回归\n\n## Summary\n…"), "消费板块周会：2027 复苏与回归");
+  assert.equal(titleOf("# 产品周会：第三季度计划\n\n## Summary\n…"), "产品周会：第三季度计划");
   assert.equal(titleOf("\n#  **Q3 planning** ##\n"), "Q3 planning");
   assert.equal(titleOf("## Summary\nDone."), "", "a second-level heading isn't a title");
   assert.equal(titleOf("Notes without a heading"), "");
@@ -139,4 +148,78 @@ test("the meeting notes don't rename a meeting someone already named", async () 
   for (let i = 0; i < 6; i++) await worker.kick();
   assert.equal(readPosts(writer.id, env).at(-1).section, "summary");
   assert.equal(readMeta(writer.id, env).title, "Weekly sync");
+});
+
+test("notesRunner picks an agent hark knows, or the person's own command", () => {
+  assert.equal(notesRunner({}), null);
+  const claude = notesRunner({ agent: "claude" });
+  assert.deepEqual(claude.argv.slice(0, 4), ["claude", "-p", "--model", "haiku"]);
+  assert.ok(claude.argv.includes("--tools") && claude.argv[claude.argv.indexOf("--tools") + 1] === "", "no tools");
+  assert.equal(claude.label, "Claude Code · haiku");
+  assert.equal(notesRunner({ agent: "claude", model: "sonnet" }).argv[3], "sonnet");
+  const codex = notesRunner({ agent: "codex" });
+  assert.deepEqual(codex.argv.slice(0, 2), ["codex", "exec"]);
+  assert.ok(codex.argv.includes("read-only"));
+  assert.equal(codex.from, "codex");
+  // Settings from before the dialog: just a command.
+  const own = notesRunner({ command: 'my-llm --tools ""' });
+  assert.deepEqual(own.argv, ["my-llm", "--tools", ""]);
+  assert.equal(own.from, "my-llm");
+  // An agent picked in the dialog wins over a command kept from before.
+  assert.equal(notesRunner({ agent: "codex", command: "my-llm" }).from, "codex");
+});
+
+test("the model lists come from the agents' own CLIs", () => {
+  const codex = [
+    '{"jsonrpc":"2.0","id":1,"result":{}}',
+    '{"jsonrpc":"2.0","id":2,"result":{"data":[{"model":"gpt-6-luna","displayName":"GPT-6-Luna","isDefault":true},{"model":"gpt-5.6-luna","displayName":"GPT-5.6-Luna","isDefault":false}]}}',
+  ].join("\n");
+  assert.deepEqual(parseCodexModels(codex).map((m) => [m.value, m.isDefault]), [["gpt-6-luna", true], ["gpt-5.6-luna", false]]);
+  assert.deepEqual(parseCodexModels("not json\n"), []);
+  const pi = "provider   model          context\nopenai     gpt-4o-mini    128K\nzai        glm-5.3-flash  200K\n";
+  assert.deepEqual(parsePiModels(pi).map((m) => m.value), ["openai/gpt-4o-mini", "zai/glm-5.3-flash"]);
+  assert.deepEqual(notesRunner({ agent: "pi", model: "zai/glm-5.3-flash" }).argv.slice(-2), ["--model", "zai/glm-5.3-flash"]);
+  assert.ok(notesRunner({ agent: "pi" }).argv.includes("--no-tools"));
+  assert.equal(notesRunner({ agent: "pi" }).label, "Pi");
+  assert.deepEqual(notesRunner({ agent: "codex", model: "gpt-5.6-luna" }).argv.slice(-2), ["-m", "gpt-5.6-luna"]);
+});
+
+test("notes think little unless told otherwise, as each CLI says it", () => {
+  const flag = (argv, name) => argv[argv.indexOf(name) + 1];
+  assert.equal(flag(notesRunner({ agent: "claude" }).argv, "--effort"), "low");
+  assert.equal(flag(notesRunner({ agent: "claude", effort: "high" }).argv, "--effort"), "high");
+  assert.equal(flag(notesRunner({ agent: "pi", effort: "off" }).argv, "--thinking"), "off");
+  assert.ok(notesRunner({ agent: "codex" }).argv.includes('model_reasoning_effort="low"'));
+  // Codex says per model what it can do; otherwise the agent's own list.
+  assert.deepEqual(effortsFor("codex", { value: "m", efforts: ["low", "high"] }), ["low", "high"]);
+  assert.deepEqual(effortsFor("codex", { value: "m" }), ["minimal", "low", "medium", "high", "xhigh"]);
+  assert.deepEqual(effortsFor("pi").slice(0, 3), ["off", "minimal", "low"]);
+  const codex = '{"id":2,"result":{"data":[{"model":"a","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}';
+  assert.deepEqual(parseCodexModels(codex)[0].efforts, ["low", "high"]);
+});
+
+test("testRunner reports how a one-word request went", async () => {
+  let t = 0;
+  const now = () => (t += 1500);
+  const ok = await testRunner({ argv: ["x"] }, { run: async (argv, prompt) => (assert.match(prompt, /Reply with just: OK/), "OK"), now });
+  assert.deepEqual(ok, { ok: true, ms: 1500, error: "" });
+  const bad = await testRunner({ argv: ["x"] }, { run: async () => { throw new Error("Not logged in"); }, now });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error, "Not logged in");
+  // argv runs as given: an empty argument stays one argument.
+  const dir = mkdtempSync(join(tmpdir(), "hark-notes-"));
+  const script = join(dir, "args");
+  writeFileSync(script, '#!/bin/sh\nprintf "%s|" "$@"\n');
+  chmodSync(script, 0o755);
+  assert.equal(await runNotesCommand([script, "--tools", ""], "go", ""), "--tools||go|");
+});
+
+test("saveConfig merges the notes settings into config.json", () => {
+  const env = { HARK_HOME: mkdtempSync(join(tmpdir(), "hark-config-")) };
+  writeFileSync(join(env.HARK_HOME, "config.json"), JSON.stringify({ engine: "cohere", notes: { command: "old", auto: true } }));
+  const config = saveConfig({ notes: { agent: "codex" }, replyLanguage: "Japanese" }, env);
+  assert.equal(config.engine, "cohere");
+  assert.equal(config.replyLanguage, "Japanese");
+  assert.deepEqual({ ...config.notes }, { agent: "codex", model: "", effort: "low", command: "old", auto: true, asked: false });
+  assert.equal(loadConfig(env).notes.agent, "codex");
 });

@@ -1,7 +1,7 @@
 // What hark draws, from its state: the recordings list, a session (transcript and agent
 // panel), the footer's keys and the dialogs. No I/O: a view is a function of the state, so
 // tests draw any state at any size with tui's test app.
-import { Dialog, Input, Listbox, Select, createMarkdown, drawMeter, scrollIntoView, split, text, truncate, widthOf } from "tui";
+import { Dialog, Input, Listbox, Select, Switch, createMarkdown, drawMeter, scrollIntoView, split, text, truncate, widthOf } from "tui";
 import { clock, duration, sanitize, wrap } from "./text.js";
 import { Buttons, Clickable, Pane, drawSpans, spansWidth } from "./ui.js";
 
@@ -59,11 +59,52 @@ function engineName(engine) {
 const hm = (ms) => clock(ms).slice(0, 5);
 
 /**
+ * A line's text as rows of spans, the parts in `ranges` ([start, end) of `text`) in `mark`: the
+ * words a second pass just changed. Wrapping only drops and joins spaces, so each character of
+ * a row is found again in the text by skipping spaces.
+ */
+function markedRows(text, ranges, width, mark) {
+  const pieces = [];
+  let at = 0;
+  for (const [start, end] of ranges) {
+    if (start > at) pieces.push({ text: text.slice(at, start), on: false });
+    pieces.push({ text: text.slice(start, end), on: true });
+    at = end;
+  }
+  pieces.push({ text: text.slice(at), on: false });
+  let src = "";
+  const on = [];
+  for (const piece of pieces) {
+    const clean = sanitize(piece.text);
+    src += clean;
+    for (let i = 0; i < clean.length; i++) on.push(piece.on);
+  }
+  let k = 0;
+  return wrap(src, width).map((row) => {
+    const spans = [];
+    for (const ch of row) {
+      let lit = false;
+      if (/\s/.test(ch)) lit = /\s/.test(src[k] || "") ? on[k++] : false;
+      else {
+        while (k < src.length && /\s/.test(src[k])) k++;
+        lit = on[k];
+        k += ch.length;
+      }
+      const last = spans.at(-1);
+      if (last && last.lit === lit) last.text += ch;
+      else spans.push({ text: ch, lit });
+    }
+    return spans.map((sp) => (sp.lit ? span(sp.text, mark) : span(sp.text)));
+  });
+}
+
+/**
  * Rows for the transcript: a rule where each segment starts, finalized lines with their
- * time, then the live draft. The selected segment's rule and times stand out.
+ * time, then the live draft. The selected segment's rule and times stand out, and so do the
+ * words of a line a second pass just changed (`marks`: n → ranges of its text).
  * `rows.segStart[id]` is the row of segment id's rule; `rows.segOf[i]` the segment of row i.
  */
-export function transcriptRows(lines, draft, width, ink, { runs = [], segments = [], selected = null } = {}) {
+export function transcriptRows(lines, draft, width, ink, { runs = [], segments = [], selected = null, marks = null } = {}) {
   const rows = [];
   rows.segStart = {};
   rows.segOf = [];
@@ -95,8 +136,10 @@ export function transcriptRows(lines, draft, width, ink, { runs = [], segments =
       push(rule(`──── continued ${clock(resumedAt)} `, width, ink.dim));
     }
     const inSel = sel && line.n >= sel.startN && line.n <= sel.endN;
-    wrap(sanitize(line.text), textW).forEach((part, i) => {
-      push([i === 0 ? span(clock(Date.parse(line.at)) + " ", inSel ? ink.brand : ink.dim) : span(" ".repeat(gutter)), span(part)]);
+    const ranges = marks?.get(line.n);
+    const parts = ranges ? markedRows(line.text, ranges, textW, ink.brand) : wrap(sanitize(line.text), textW).map((part) => [span(part)]);
+    parts.forEach((part, i) => {
+      push([i === 0 ? span(clock(Date.parse(line.at)) + " ", inSel ? ink.brand : ink.dim) : span(" ".repeat(gutter)), ...part]);
     });
   }
   if (draft) {
@@ -134,12 +177,12 @@ export function markdownRows(frame, source, width) {
 }
 
 /**
- * Rows for the agent panel: one block per segment
+ * Rows for the notes panel: one block per segment
  * that has notes or answers (in the order they arrived), and posts about the whole meeting
  * on their own. `rows.segStart[id]` is where segment id's block starts, `rows.segOf[i]` the
  * segment of row i, and `rows.lastStart` where the newest block starts.
  */
-export function postRows(frame, posts, pending, width, ink, { segments = [], selected = null, notesError = "" } = {}) {
+export function postRows(frame, posts, width, ink, { segments = [], selected = null, notesError = "" } = {}) {
   const rows = [];
   rows.lastStart = 0;
   rows.segStart = {};
@@ -153,7 +196,6 @@ export function postRows(frame, posts, pending, width, ink, { segments = [], sel
   const body = (source, indent = "") => {
     for (const line of markdownRows(frame, source, width - widthOf(indent))) rows.push(indent ? [span(indent), ...line] : line);
   };
-  const waiting = (job) => [span(truncate(`⋯ ${job.title}: ${job.via === "clipboard" ? "request copied, paste it into your agent" : `waiting for ${job.agent}`}`, width), ink.warn)];
 
   if (notesError) rows.push([span(truncate(`✕ notes: ${sanitize(notesError)}`, width), ink.error)], []);
 
@@ -161,7 +203,7 @@ export function postRows(frame, posts, pending, width, ink, { segments = [], sel
   const segBlocks = new Map();
   const segBlock = (id) => {
     if (!segBlocks.has(id)) {
-      const block = { segment: id, posts: [], pending: [] };
+      const block = { segment: id, posts: [] };
       segBlocks.set(id, block);
       blocks.push(block);
     }
@@ -171,11 +213,6 @@ export function postRows(frame, posts, pending, width, ink, { segments = [], sel
     if (post.section === "overview") continue; // written by earlier versions; not shown
     if (post.segment != null) segBlock(post.segment).posts.push(post);
     else blocks.push({ post });
-  }
-  const loose = [];
-  for (const job of pending) {
-    if (job.segment) segBlock(job.segment).pending.push(job);
-    else loose.push(job);
   }
 
   for (const block of blocks) {
@@ -201,12 +238,7 @@ export function postRows(frame, posts, pending, width, ink, { segments = [], sel
         body(post.text, "  ");
       }
     }
-    for (const job of block.pending) rows.push(waiting(job));
     for (let i = from; i < rows.length; i++) rows.segOf[i] = block.segment;
-  }
-  for (const job of loose) {
-    gap();
-    rows.push(waiting(job));
   }
   return rows;
 }
@@ -234,14 +266,10 @@ function emptyTranscript(state, ink) {
 
 function emptyAgent(state, ink, width) {
   const k = (key, label) => [span(key, ink.brand), span(` ${label}`, ink.dim)];
-  const rows = [[span("Nothing from your agent yet.", ink.dim)], []];
-  rows.push(k("m", "automatic notes, segment by segment"));
-  rows.push([...k("a", "ask"), span("   "), ...k("t", "translate"), span("   "), ...k("s", "summary")]);
-  rows.push(k("[ ]", "pick a segment to ask about"));
+  const rows = [[span("No notes yet.", ink.dim)], []];
+  rows.push(k("m", state.notes?.configured === false ? "set up automatic notes, segment by segment" : "automatic notes, segment by segment"));
   rows.push([]);
-  const hint = state.notes?.configured === false
-    ? "For automatic notes, set notes.command in hark's config (see `hark notes`)."
-    : "Agents can also post here themselves with `hark post`.";
+  const hint = "To ask about the meeting, ask your own agent: it reads it with `hark transcript` and can post here with `hark post`.";
   for (const part of wrap(hint, width)) rows.push([span(part, ink.dim)]);
   return rows;
 }
@@ -282,15 +310,15 @@ function footerKeys(state, width, ink) {
   if (RECORDING.has(state.phase)) {
     const pause = ["space", state.phase === "paused" ? "resume" : "pause"];
     return fitKeys([
-      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["x", "stop"], ["esc", "back"], ["?", "more"]],
-      [pause, ["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["x", "stop"], ["?", "more"]],
-      [["space"], ["[ ]"], ["a"], ["t"], ["m"], ["x"], ["esc"], ["?"]],
+      [pause, ["[ ]", "segment"], ["m", "notes"], ["x", "stop"], ["esc", "back"], ["?", "more"]],
+      [pause, ["[ ]", "segment"], ["m", "notes"], ["x", "stop"], ["?", "more"]],
+      [["space"], ["[ ]"], ["m"], ["x"], ["esc"], ["?"]],
     ], width, ink);
   }
   return fitKeys([
-    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["s", "summary"], ["m", "notes"], ["c", "continue recording"], ["e", "rename"], ["d", "delete"], ["esc", "back"], ["?", "more"]],
-    [["[ ]", "segment"], ["a", "ask"], ["t", "translate"], ["c", "continue"], ["d", "delete"], ["?", "more"]],
-    [["[ ]"], ["a"], ["t"], ["m"], ["c"], ["d"], ["esc"], ["?"]],
+    [["[ ]", "segment"], ["m", "notes"], ["c", "continue recording"], ["e", "rename"], ["d", "delete"], ["esc", "back"], ["?", "more"]],
+    [["[ ]", "segment"], ["m", "notes"], ["c", "continue"], ["d", "delete"], ["?", "more"]],
+    [["[ ]"], ["m"], ["c"], ["d"], ["esc"], ["?"]],
   ], width, ink);
 }
 
@@ -357,17 +385,17 @@ function drawSession(frame, state, ink, h) {
   text(frame, 0, 1, "─".repeat(W), ink.border);
   text(frame, 0, H - 2, "─".repeat(W), ink.border);
 
-  // Wide: the transcript on the left, its scroll bar the line between it and the agent panel.
-  // Narrow: the transcript above the agent panel. A pane's rows leave two columns for its bar.
+  // Wide: the transcript on the left, its scroll bar the line between it and the notes panel.
+  // Narrow: the transcript above the notes panel. A pane's rows leave two columns for its bar.
   const wide = W >= 100;
   const agentW = wide ? Math.max(34, Math.min(60, Math.round(W * 0.38))) : W;
   const transcriptW = wide ? W - agentW - 3 : W - 2;
   const tWidth = wide ? transcriptW : W - 3;
   const pWidth = wide ? agentW - 3 : W - 3;
-  const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null };
+  const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null, marks: state.marks || null };
   const notes = state.notes || null;
   const tRows = transcriptRows(state.lines, state.draft, tWidth, ink, segView);
-  const pRows = postRows(frame, state.posts, state.pending, pWidth, ink, { ...segView, notesError: notes?.state === "error" ? notes.error : "" });
+  const pRows = postRows(frame, state.posts, pWidth, ink, { ...segView, notesError: notes?.state === "error" ? notes.error : "" });
 
   // A selected segment pins both panes to it until you scroll yourself.
   const pin = (rows, offset) => {
@@ -407,7 +435,7 @@ function drawSession(frame, state, ink, h) {
   let agentFocused = false;
   Pane.Root(frame, {
     id: "agent",
-    label: "Agent",
+    label: "Notes",
     lines: pLines,
     offset: pRows.length ? pin(pRows, state.postScroll) : 0,
     anchor: pRows.length ? pRows.lastStart : 0,
@@ -418,20 +446,16 @@ function drawSession(frame, state, ink, h) {
     Pane.Viewport(root, pRect);
   });
 
-  // The agent panel's title: who answers, and the automatic notes, which a click turns on or off.
-  let status = state.agentTarget ? span(`→ ${state.agentTarget}`, ink.dim) : null;
+  // The notes panel's title: the automatic notes' state.
+  let status = null;
   if (notes?.enabled) {
     if (notes.state === "working") status = span(`notes ⋯ ${notes.job || ""}`, ink.warn);
     else if (notes.state === "error") status = span("notes ✕", ink.error);
     else status = span(`notes ● ${notes.from || ""}`, ink.ok);
   } else if (notes?.configured) status = span("notes off · m", ink.dim);
-  text(frame, titleRect.x, titleRect.y, "Agent", agentFocused ? ink.brandBold : ink.bold, titleRect);
+  else status = span("set up notes · m", ink.dim);
+  text(frame, titleRect.x, titleRect.y, "Notes", agentFocused ? ink.brandBold : ink.bold, titleRect);
   if (status) text(frame, titleRect.x + titleRect.columns - widthOf(status.text), titleRect.y, status.text, status.style, titleRect);
-  if (notes?.configured) {
-    Clickable.Root(frame, { id: "notes", label: "Automatic notes", onPress: h.press }, (root) =>
-      Clickable.Spot(root, titleRect, () => {}, { value: "m", label: "notes" }),
-    );
-  }
 
   const following = state.scroll == null || (state.selectedSegment != null && state.pinSegment);
   const hint = state.selectedSegment != null
@@ -513,6 +537,7 @@ function drawLibrary(frame, state, ink, h) {
 /** A dialog over the screen: a question with an input, a list to pick from, or yes and no. */
 function drawModal(frame, modal, ink, h) {
   if (modal.kind === "record") return drawRecordModal(frame, modal, ink, h);
+  if (modal.kind === "notes") return drawNotesModal(frame, modal, ink, h);
   const W = frame.rect.columns;
   const H = frame.rect.rows;
   const boxW = Math.min(W - 4, 72);
@@ -681,6 +706,142 @@ function drawRecordModal(frame, modal, ink, h) {
         items: buttons,
         autoFocus: true,
         onPress: (value) => (value === "cancel" ? h.modalDone(null) : start()),
+      }, (row) => Buttons.Row(row, { x: box.x, y, columns: box.columns, rows: 1 }));
+      const used = buttons.reduce((sum, b) => sum + widthOf(`[ ${b.label} ]`) + 2, 0);
+      text(frame, box.x + used + 1, y, "tab · enter · esc", ink.dim, box);
+    }),
+  );
+}
+
+/**
+ * Automatic notes, the same kind of dialog as New recording: who writes them (the agents installed
+ * here), the model (as the agent lists them; Other types one in), how hard it thinks (low unless
+ * picked: notes don't need more), the language, and notes in every
+ * recording, each a field that opens its list below it. Test asks the agent for a word and the
+ * line above the buttons says how that went; Done saves and starts the notes.
+ */
+const OTHER_MODEL = "\u0000other";
+// The agent's own default model is "" in the settings; a Select takes "" for nothing chosen.
+const DEFAULT_MODEL = "\u0000default";
+
+function drawNotesModal(frame, modal, ink, h) {
+  const W = frame.rect.columns;
+  const H = frame.rect.rows;
+  const boxW = Math.min(W - 4, 62);
+  const loaded = modal.models[modal.agent];
+  const models = Array.isArray(loaded) ? [...loaded.map((m) => ({ ...m, value: m.value || DEFAULT_MODEL })), { value: OTHER_MODEL, label: "Other…" }] : [];
+  const room = H - 14;
+  const rowsOf = (items, open) => (items.length && open ? Math.max(1, Math.min(items.length, 8, room)) : 0);
+  const agentRows = rowsOf(modal.agents, modal.agentOpen);
+  const modelRows = rowsOf(models, modal.modelOpen);
+  const efforts = h.notesEfforts ? h.notesEfforts(modal) : [];
+  const effort = h.notesEffort ? h.notesEffort(modal) : modal.effort;
+  const effortRows = rowsOf(efforts, modal.effortOpen);
+  const effortH = efforts.length ? 1 + effortRows : 0;
+  const languageRows = rowsOf(modal.languages, modal.languageOpen);
+  const other = modal.model === OTHER_MODEL;
+  const status = modal.checking
+    ? [modal.result?.text || "Checking…", ink.warn]
+    : modal.result
+      ? [modal.result.text, modal.result.ok ? ink.ok : ink.error]
+      : loaded === null
+        ? ["Asking for its models…", ink.dim]
+        : loaded?.error
+          ? [`Couldn't list its models: ${loaded.error}`, ink.error]
+          : null;
+  const statusLines = status ? wrap(status[0], boxW - 4).slice(0, 3) : [];
+  // Inside the border, two groups with a gap between them: what writes the notes (agent, model,
+  // Other's input, thinking) and how they come out (language, every recording); a gap, the
+  // status and a gap, the buttons. A field's list opens right below it.
+  const writer = 1 + agentRows + 1 + modelRows + (other ? 1 : 0) + effortH;
+  const output = 1 + languageRows + 1;
+  const boxH = Math.min(H, 2 + writer + 1 + output + 1 + (statusLines.length ? statusLines.length + 1 : 0) + 1);
+  const rect = { x: Math.floor((W - boxW) / 2), y: Math.max(0, Math.floor((H - boxH) / 2)), columns: boxW, rows: boxH };
+  const closed = { agentOpen: false, modelOpen: false, effortOpen: false, languageOpen: false };
+
+  Dialog.Root(frame, { id: "modal-notes", label: modal.title, open: true, title: truncate(modal.title, boxW - 4), onOpenChange: (open) => !open && h.modalDone(null) }, (root) =>
+    Dialog.Content(root, rect, (content) => {
+      const box = { ...content.rect, x: content.rect.x + 1, columns: content.rect.columns - 2 };
+      let y = box.y;
+      Select.Root(frame, {
+        id: "notes-agent",
+        label: "Written by",
+        items: modal.agents,
+        value: modal.agent,
+        placeholder: "nothing installed",
+        disabled: !modal.agents.length,
+        open: Boolean(modal.agentOpen),
+        onOpenChange: (open) => h.modalChange({ ...closed, agentOpen: open }),
+        onValueChange: (value) => h.modalChange({ agent: value, agentOpen: false }),
+      }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + agentRows }));
+      y += 1 + agentRows;
+      Select.Root(frame, {
+        id: "notes-model",
+        label: "Model",
+        items: models,
+        value: models.length ? modal.model || DEFAULT_MODEL : "",
+        placeholder: loaded === null ? "loading…" : "",
+        disabled: !models.length,
+        open: Boolean(modal.modelOpen),
+        onOpenChange: (open) => h.modalChange({ ...closed, modelOpen: open }),
+        onValueChange: (value) => h.modalChange({ model: value === DEFAULT_MODEL ? "" : value, modelOpen: false }),
+      }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + modelRows }));
+      y += 1 + modelRows;
+      if (other) {
+        Input.Root(frame, {
+          id: "notes-other-model",
+          label: "Model name",
+          value: modal.other,
+          placeholder: "the model's name, as the agent's --model takes it",
+          onValueChange: (value) => h.modalChange({ other: value, result: null }),
+        }, (input) => Input.Field(input, { x: box.x, y, columns: box.columns, rows: 1 }));
+        y += 1;
+      }
+      if (efforts.length) {
+        Select.Root(frame, {
+          id: "notes-effort",
+          label: "Thinking",
+          items: efforts,
+          value: effort,
+          open: Boolean(modal.effortOpen),
+          onOpenChange: (open) => h.modalChange({ ...closed, effortOpen: open }),
+          onValueChange: (value) => h.modalChange({ effort: value, effortOpen: false }),
+        }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + effortRows }));
+        y += 1 + effortRows;
+      }
+      y += 1;
+      Select.Root(frame, {
+        id: "notes-language",
+        label: "Notes in",
+        items: modal.languages,
+        value: modal.language,
+        open: Boolean(modal.languageOpen),
+        onOpenChange: (open) => h.modalChange({ ...closed, languageOpen: open }),
+        onValueChange: (value) => h.modalChange({ language: value, languageOpen: false }),
+      }, (select) => Select.Content(select, { x: box.x, y, columns: box.columns, rows: 1 + languageRows }));
+      y += 1 + languageRows;
+      Switch.Root(frame, {
+        id: "notes-auto",
+        label: "Take notes in every recording",
+        checked: modal.auto,
+        onCheckedChange: (checked) => h.modalChange({ auto: checked }),
+      }, (sw) => Switch.Content(sw, { x: box.x, y, columns: box.columns, rows: 1 }));
+      y += 2;
+      if (statusLines.length) {
+        for (const line of statusLines) text(frame, box.x, y++, truncate(line, box.columns), status[1], box);
+        y += 1;
+      }
+      const buttons = [
+        { value: "done", label: modal.sessionId ? "Start notes" : "Done", primary: true },
+        { value: "test", label: modal.checking ? "Testing…" : "Test" },
+        { value: "cancel", label: "Cancel" },
+      ];
+      Buttons.Root(frame, {
+        id: "dialog-buttons",
+        label: "Buttons",
+        items: buttons,
+        autoFocus: true,
+        onPress: (value) => (value === "cancel" ? h.modalDone(null) : value === "test" ? h.testNotes() : h.saveNotes()),
       }, (row) => Buttons.Row(row, { x: box.x, y, columns: box.columns, rows: 1 }));
       const used = buttons.reduce((sum, b) => sum + widthOf(`[ ${b.label} ]`) + 2, 0);
       text(frame, box.x + used + 1, y, "tab · enter · esc", ink.dim, box);

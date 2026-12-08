@@ -24,13 +24,11 @@ function baseState(overrides = {}) {
     ],
     draft: "Revenue grew",
     posts: [],
-    pending: [],
     scroll: null,
     postScroll: null,
     notice: "",
     error: "",
     modal: null,
-    agentTarget: "",
     ...overrides,
   };
 }
@@ -42,6 +40,8 @@ function draw(state, columns, rows) {
   const handlers = Object.fromEntries(
     ["press", "scrollTranscript", "scrollPosts", "pressSegment", "highlightSession", "openSession", "modalInput", "modalHighlight", "modalDone"].map((n) => [n, record(n)]),
   );
+  handlers.notesEfforts = () => ["low", "medium", "high"].map((value) => ({ value, label: value }));
+  handlers.notesEffort = (modal) => modal.effort;
   const app = createTestApp({ columns, rows, mouse: true, view: (frame) => drawHark(frame, state, palette(true), handlers) });
   return { app, calls, text: app.screen().join("\n"), lines: app.screen() };
 }
@@ -54,13 +54,14 @@ for (const [w, h] of [[140, 40], [100, 30], [80, 24], [50, 16], [30, 10]]) {
   });
 }
 
-test("shows recording time, transcript, draft and the agent hint", () => {
+test("shows recording time, transcript, draft and the notes hint", () => {
   const { text } = draw(baseState(), 120, 30);
   assert.match(text, /● REC 01:05/);
   assert.match(text, /Good morning everyone\./);
   assert.match(text, /大家好/);
   assert.match(text, /…\s+Revenue grew/);
-  assert.match(text, /Nothing from your agent yet/);
+  assert.match(text, /No notes yet/);
+  assert.match(text, /ask your own/);
 });
 
 test("follow mode shows the newest lines; scrolling shows older ones", () => {
@@ -109,15 +110,13 @@ test("scrolling down past the newest post's start doesn't jump back to it", () =
   assert.equal(seen.at(-1), null, "G follows again");
 });
 
-test("agent posts render with a title and Markdown; pending jobs show", () => {
+test("posts render with a title and Markdown", () => {
   const posts = [{ n: 1, at: "2026-12-05T10:01:00Z", from: "claude", section: "summary", title: "", text: "## Key points\n- Revenue **+12%**\n- Ship `hark` next week" }];
-  const pending = [{ title: "Answer", via: "rex", agent: "claude" }];
-  const { text } = draw(baseState({ posts, pending }), 120, 30);
+  const { text } = draw(baseState({ posts }), 120, 30);
   assert.match(text, /Summary · claude/);
   assert.match(text, /Key points/);
   assert.match(text, /• Revenue \+12%/);
   assert.doesNotMatch(text, /\*\*/);
-  assert.match(text, /⋯ Answer: waiting for claude/);
 });
 
 test("phases have their own badges and empty-state guidance", () => {
@@ -228,6 +227,19 @@ test("a finished session shows its length, continue dividers and its own keys", 
   assert.match(live, /x stop/);
 });
 
+test("the words a second pass changed are lit, the rest of the line isn't", () => {
+  const text = "大家好，今天我们讨论一下 badminton 的计划。";
+  const start = text.indexOf("badminton");
+  const lines = [{ n: 2, at: "2026-12-05T10:00:05.000Z", text }];
+  const { app } = draw(baseState({ draft: "", lines, marks: new Map([[2, [[start, start + 9]]]]) }), 120, 20);
+  const at = app.find("badminton");
+  const lit = app.cell(at.x, at.y);
+  const plain = app.cell(app.find("讨论").x, at.y);
+  assert.notEqual(lit.fg, plain.fg);
+  assert.equal(app.cell(at.x + 8, at.y).fg, lit.fg);
+  assert.equal(app.cell(at.x + 10, at.y).fg, plain.fg);
+});
+
 test("transcript lines have a blank row between them", () => {
   const rows = draw(baseState({ draft: "" }), 120, 20).lines;
   const first = rows.findIndex((r) => /Good morning everyone\./.test(r));
@@ -246,8 +258,7 @@ test("segments: rules in the transcript, notes grouped under them, the selection
     { n: 3, at: at(150), from: "you", section: "answer", segment: 1, title: "Q: who?", text: "Dana." },
     { n: 4, at: at(160), from: "claude", section: "summary", text: "Whole meeting." },
   ];
-  const pending = [{ title: "Translation, segment 2", segment: 2, via: "rex", agent: "claude" }];
-  const state = baseState({ lines, draft: "", segments, posts, pending, selectedSegment: 1, pinSegment: true, notes: { configured: true, enabled: true, state: "working", job: "segment 3" } });
+  const state = baseState({ lines, draft: "", segments, posts, selectedSegment: 1, pinSegment: true, notes: { configured: true, enabled: true, state: "working", job: "segment 3" } });
   const { text } = draw(state, 140, 40);
   assert.match(text, /▶─ 1 · \d\d:\d\d/);
   assert.match(text, /line 1\b/);
@@ -255,14 +266,13 @@ test("segments: rules in the transcript, notes grouped under them, the selection
   assert.match(text, /▶ Segment 1/);
   assert.match(text, /• Opening remarks/);
   assert.match(text, /Q: who\? · you/);
-  assert.match(text, /Segment 2[\s\S]*⋯ Translation, segment 2: waiting for claude/);
   assert.match(text, /notes ⋯ segment 3/);
   assert.match(text, /segment 1 · esc back to live/);
   const failed = draw(baseState({ notes: { configured: true, enabled: true, state: "error", error: "segment 2: claude exited with code 1" } }), 120, 20).text;
   assert.match(failed, /✕ notes: segment 2: claude exited/);
 });
 
-test("clicks: footer keys, segments and the notes switch", () => {
+test("clicks: footer keys and segments, not the notes title", () => {
   const at = (s) => new Date(Date.parse("2026-12-05T10:00:00Z") + s * 1000).toISOString();
   const lines = [{ n: 1, at: at(0), text: "one" }, { n: 2, at: at(60), text: "two" }];
   const segments = segmentLines(lines);
@@ -274,11 +284,48 @@ test("clicks: footer keys, segments and the notes switch", () => {
     app.click(at.x + dx, at.y);
     return calls.at(-1);
   };
-  assert.deepEqual(click("a ask"), ["press", "a"]);
+  assert.deepEqual(click("m notes"), ["press", "m"]);
   assert.deepEqual(click("space pause"), ["press", "space"]);
   assert.deepEqual(click("? more"), ["press", "?"]);
   assert.deepEqual(click("[ ] segment", 2), ["press", "]"]);
   assert.deepEqual(click(":01:00 two"), ["pressSegment", 2]);
   assert.deepEqual(click("Segment 2"), ["pressSegment", 2]);
-  assert.deepEqual(click("notes off"), ["press", "m"]);
+  // The notes panel's title only shows the notes' state; m (or the footer's key) turns them on.
+  const before = calls.length;
+  click("notes off");
+  assert.equal(calls.length, before);
+});
+
+test("the Notes dialog is fields like New recording's, and says how the check went", () => {
+  const modal = {
+    kind: "notes",
+    title: "Automatic notes",
+    agents: [{ value: "claude", label: "Claude Code" }, { value: "pi", label: "Pi" }],
+    agent: "claude",
+    models: { claude: [{ value: "haiku", label: "haiku" }, { value: "sonnet", label: "sonnet" }] },
+    model: "haiku",
+    other: "",
+    effort: "low",
+    language: "Simplified Chinese",
+    languages: [{ value: "English", label: "English" }, { value: "Simplified Chinese", label: "简体中文" }],
+    auto: true,
+    result: { ok: false, text: "✕ Claude Code · haiku: Not logged in" },
+  };
+  const { text, app, calls } = draw(baseState({ modal }), 100, 30);
+  assert.match(text, /Written by: Claude Code/);
+  assert.match(text, /Model: haiku/);
+  assert.match(text, /Thinking: low/);
+  assert.match(text, /Notes in: 简体中文/);
+  assert.match(text, /\[●\] Take notes in every recording/);
+  assert.match(text, /Not logged in/);
+  assert.doesNotMatch(text, /Pi/, "the other agents stay in the closed list");
+  // The model list ends with Other…, which asks for a name.
+  const open = draw(baseState({ modal: { ...modal, modelOpen: true } }), 100, 30).text;
+  assert.match(open, /sonnet[\s\S]*Other…/);
+  assert.match(draw(baseState({ modal: { ...modal, model: "\u0000other" } }), 100, 30).text, /--model takes it/);
+  // Still loading the models: the field waits.
+  assert.match(draw(baseState({ modal: { ...modal, models: { claude: null }, result: null } }), 100, 30).text, /Asking for its models/);
+  app.press("escape");
+  assert.deepEqual(calls.at(-1), ["modalDone", null]);
+  assert.match(draw(baseState({ notes: { configured: false } }), 100, 30).text, /set up notes · m/);
 });

@@ -1,5 +1,5 @@
 // hark's own components, built on tui's primitive contract: a scrolling pane of styled rows,
-// clickable spots (footer keys, a pane's title), and a row of dialog buttons.
+// clickable spots (footer keys, the back-to-live hint), and a row of dialog buttons.
 import { definePrimitive, scrollByKey, text, widthOf } from "tui";
 
 /** Draws one row of spans ({ text, style }) from x, clipped to `clip`. Returns the column after it. */
@@ -14,7 +14,7 @@ const SCROLL_KEYS = new Set(["up", "down", "pageup", "pagedown", "home", "end"])
 const WHEEL_ROWS = 3;
 
 /**
- * Rows taller than their view: a transcript or the agent panel. The owner keeps where it is:
+ * Rows taller than their view: a transcript or the notes panel. The owner keeps where it is:
  * `offset` is the first row in view, or null to follow the end (from `anchor`, when that's
  * earlier). `onScroll(offset | null)` hears every scroll, null once it's back at the end.
  * The arrows, j k, the page keys, g and G (Home and End) scroll it while it has the focus; the

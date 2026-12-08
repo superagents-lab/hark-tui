@@ -6,25 +6,25 @@ hark listens to whatever your Mac is playing (a Zoom, Meet or Teams call, a vide
 shows the transcript as it's spoken. Transcription runs on your Mac with Apple's on-device speech
 recognition: no audio leaves the machine, and there is no model to download or manage.
 
-hark doesn't summarize or translate anything itself. Your agents do, in two ways:
+Beyond the transcript, hark does two things with a meeting:
 
-- **Automatic notes**: as the meeting goes, hark cuts the transcript into segments of a minute or
-  two. When a segment ends, a headless agent command you choose (say, Claude Haiku) writes its notes
-  in your language. When you stop, it writes the meeting notes. For a meeting in another language,
-  that's a translation and a summary in one.
-- **Questions**: pick a segment and press `a` (or `t` for a translation), and hark hands the request
-  to the agent you're talking to in the next pane, which reads that segment and posts its answer
-  under it.
+- **Automatic notes**: as the meeting goes, hark cuts the transcript into segments of two to three
+  minutes. When a segment ends, an agent you choose (Claude Code, Codex or Pi) writes its
+  notes in your language, beside the transcript. When you stop, it writes the meeting notes. For a
+  meeting in another language, that's a translation and a summary in one.
+- **Your agent, on its own terms**: anything else (a question, a translation, the action items) you
+  ask the agent you already work with. It reads the meeting with `hark transcript`, live or after,
+  answers you there, and can post its result back beside the transcript with `hark post`.
 
 ```
-┌ hark ─────────────────────────────────────┬ your agent ─────────────────────┐
-│ ● REC 12:04  en-US · system audio          │ > [hark] Summarize the meeting  │
-│ 10:02:11 Revenue grew 12% last quarter.    │   so far…                       │
-│ 10:02:15 Churn went up to 4%.              │                                 │
-│ 10:02:19 Dana will send pricing by Friday. │ ● Reading the transcript…       │
-│    …     Next topic is the terminal app    │   hark transcript --session …   │
-│ ─────────────────────────────────────────  │ ● Posting the summary…          │
-│ Summary · claude · 10:03                   │   hark post --section summary   │
+┌ hark ──────────────────────────────────────┬ your agent ─────────────────────┐
+│ ● REC 12:04  en-US · system audio          │ > What did Dana promise?        │
+│ 10:02:11 Revenue grew 12% last quarter.    │                                 │
+│ 10:02:15 Churn went up to 4%.              │ ● Reading the meeting…          │
+│ 10:02:19 Dana will send pricing by Friday. │   hark transcript --since 10m   │
+│    …     Next topic is the terminal app    │                                 │
+│ ──────────────── Notes ──────────────────  │ Dana will send the pricing doc  │
+│ Segment 3  10:00–10:02                     │ by Friday.                      │
 │ • Revenue +12%, churn up to 4%             │                                 │
 │ • Dana: pricing doc by Friday              │                                 │
 └────────────────────────────────────────────┴─────────────────────────────────┘
@@ -81,14 +81,9 @@ In a recording:
 | `x` | stop recording (while recording) |
 | `c` `e` `d` | continue, rename, delete (when stopped) |
 | `[` `]` | pick a segment (both panes jump to it; `esc` goes back to live) |
-| `a` | ask your agent about the picked segment, or about the whole meeting |
-| `t` | ask for a translation of the picked segment (else the newest one) |
-| `s` | ask for a summary of the meeting |
-| `i` | ask for the action items |
-| `m` | automatic notes on or off |
+| `m` | automatic notes: choose how, and start them; or turn them off |
 | `?` | all actions, in a menu |
-| `p` | choose which pane is your agent (Rex) |
-| `tab` | switch between transcript and agent panel |
+| `tab` | switch between transcript and notes |
 | `↑` `↓` `j` `k` `PgUp` `PgDn` | scroll (`G` jumps back to live) |
 | `esc` | back to the list (a recording keeps going) |
 | `q` | quit (stops the recording first) |
@@ -96,7 +91,7 @@ In a recording:
 You don't have to remember the keys: everything in the footer is a button, `?` (or the `more`
 button) lists every action for where you are, and you can click. Click a recording to select it and
 again to open it; click a line or a segment's notes to pick that segment (again to go back to live);
-click the Agent panel's title to turn automatic notes on or off; dialogs have buttons. The wheel
+dialogs have buttons. The wheel
 scrolls the pane under the pointer. (To select text with the mouse, hold Option, or Shift in some
 terminals.)
 
@@ -105,7 +100,7 @@ Markdown. Paused time doesn't count toward a recording's length.
 
 ## Segments
 
-Everything after transcription is about segments: notes, questions, translations. Segments are
+Everything after transcription is about segments: notes, and what agents post. Segments are
 worked out from the transcript lines, so they never shift while a recording grows; `hark segments`
 lists them. Measured from a segment's first line, hark starts a new one at a line when:
 
@@ -197,7 +192,8 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
   trash/                deleted sessions
   sessions/2026-12-05-1000/
     meta.json           title, language, and each recording run's start and end
-    transcript.jsonl    one finalized line per row: { n, at, startMs, endMs, text }
+    transcript.jsonl    one finalized line per row: { n, at, startMs, endMs, text }; a line
+                        transcribed again comes again with its n, new text and revisedAt
     posts.jsonl         notes and answers: { n, at, from, section, title, text, segment }
     draft.json          the words still being recognized
     transcript.md       written when the session ends
@@ -211,20 +207,17 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 {
   "locale": "en-US",
   "replyLanguage": "English",
-  "translateTo": "Spanish",
-  "agent": { "block": "", "submit": true },
-  "notes": { "command": "", "auto": false }
+  "notes": { "agent": "claude", "model": "haiku", "auto": false }
 }
 ```
 
 - `locale`: the language spoken in your first meeting, before you've picked one; English (`en-US`)
   without it. After that, a new recording listens for the language of the last one: pick another in
   the New recording dialog (`n`), or with `--locale`. `hark locales` lists what this Mac supports.
-- `replyLanguage`, `translateTo`: the language for notes and answers, and for translations. Both
-  default to your system language.
-- `notes.command`, `notes.auto`: automatic notes, above.
-- `agent.block`: the Rex pane to send requests to, instead of asking.
-- `agent.submit`: press Return after typing the request into the agent's pane.
+- `replyLanguage`, `notes`: automatic notes, as the Notes dialog (`m`) saves them: the language,
+  `agent` (`claude`, `codex` or `pi`), `model` (`""` for the agent's default), `effort` and `auto` (notes in
+  every recording; `asked` once hark has shown the dialog by itself). Without an `agent`, `notes.command` runs a command line of your own instead:
+  the instructions as its last argument, the transcript on stdin.
 
 ## Speech models
 
@@ -257,7 +250,16 @@ when it ends, and while someone is still talking, the utterance so far is transc
 second for the draft. On an M-series Mac that takes 0.05–0.4 s each time. Someone who talks for
 20 s without a pause is cut at the quietest moment near the end, so a line can stop mid-sentence.
 
-The transcript leaves out fillers and repetitions ("um", "uh", "the, the", "呃"); set
+Most lines are short (half of them under 4 s), and the model hears only the line. So once lines add
+up to 30 s, or the meeting goes quiet for 2 s, hark transcribes their audio again as one clip, and
+each line gets its part of that text: with the words around it to go on, the model mishears less
+(13.1% of words wrong → 11.1% on hark's test recordings, at about one more second of work per
+minute of audio). A line changes in place, about half a minute after it appeared, and the words that
+changed light up for a few seconds. It keeps its time, where it starts and how it ends (so segments
+don't move), and a pass that only moves punctuation or case changes nothing. A pass that loops or
+doesn't line up with the lines is dropped. A segment's notes wait for its lines' second pass.
+
+The transcript leaves out fillers and repetitions ("um", "uh", "the, the", and their equivalents in other languages); set
 `transcriptMode` to `verbatim` to keep every word as said.
 
 From the command line, `hark start --engine cohere` (or `cohere-nano`, `apple`); `"engine"` in the
@@ -269,6 +271,7 @@ settings, or `HARK_ENGINE`, fixes it for every new recording.
     "language": "",
     "draftEveryMs": 1000,
     "transcriptMode": "clean",
+    "reviseWindowMs": 30000,
     "speech": "",
     "model": "",
     "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 20000 }
@@ -281,6 +284,8 @@ settings, or `HARK_ENGINE`, fixes it for every new recording.
 - `draftEveryMs`: how often the draft refreshes; 0 for no draft (lines only).
 - `transcriptMode`: `clean` (the default) leaves out fillers and repetitions; `verbatim` keeps
   them (or `HARK_COHERE_TRANSCRIPT_MODE`).
+- `reviseWindowMs`: how much audio the second pass takes at once; 0 turns it off (or
+  `HARK_COHERE_REVISE_MS`).
 - `segmenter`: `endSilenceMs` is the pause that ends a line; `maxSegmentMs` the longest a line runs
   before it is cut.
 - `speech`: a `speech` program to run instead of the one hark installs (or `HARK_SPEECH`). It must

@@ -1,7 +1,7 @@
 // hark's whole screen, driven like a person would: keys and clicks on tui's test app, with
 // sessions in a temporary HARK_HOME. Recording needs macOS, so these cover everything else.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -43,7 +43,32 @@ async function withHark(env, size, body) {
   }
 }
 
-const freshEnv = () => ({ HARK_HOME: mkdtempSync(join(tmpdir(), "hark-tui-")) });
+/** A data folder where hark has already asked about notes, so no dialog opens by itself. */
+const freshEnv = ({ asked = true } = {}) => {
+  const env = { HARK_HOME: mkdtempSync(join(tmpdir(), "hark-tui-")) };
+  if (asked) writeFileSync(join(env.HARK_HOME, "config.json"), JSON.stringify({ notes: { asked: true } }));
+  return env;
+};
+
+test("the first recording on screen asks about notes once; m asks again", async () => {
+  const env = freshEnv({ asked: false });
+  // No agent on the PATH: the dialog says what to install, and lists no models.
+  env.PATH = "/usr/bin:/bin";
+  seed(env, "Weekly sync");
+  await withHark(env, {}, async ({ app, text }) => {
+    app.press("enter");
+    assert.match(text(), /Automatic notes/);
+    assert.match(text(), /Install Claude Code, Codex or Pi/);
+    app.press("escape");
+    assert.doesNotMatch(text(), /Install Claude Code/);
+    assert.equal(JSON.parse(readFileSync(join(env.HARK_HOME, "config.json"), "utf8")).notes.asked, true);
+    app.press("escape");
+    app.press("enter");
+    assert.doesNotMatch(text(), /Install Claude Code/, "asked once, not every time");
+    app.press("m");
+    assert.match(text(), /Install Claude Code/, "m opens it again");
+  });
+});
 
 test("opens a recording from the list, picks segments, and goes back", async () => {
   const env = freshEnv();

@@ -8,7 +8,7 @@ import { engineInfo, findCaptureBinary, platformProblem, resolveEngine } from ".
 import { cohereSettings } from "../src/engines/cohere.js";
 import { findSpeech, installSpeech, modelDownloaded, SPEECH } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
-import { NOTES_EXAMPLE } from "../src/notes.js";
+import { NOTE_AGENTS, installed, notesRunner } from "../src/notes.js";
 import { findSegment, isClosed, rulesFor, segmentInfo, segmentLines } from "../src/segments.js";
 import { installRex, uninstallRex } from "../src/install.js";
 import {
@@ -44,8 +44,8 @@ const pkg = JSON.parse(readFileSync(resolve(packageRoot, "package.json"), "utf8"
 function printHelp() {
   console.log(`hark ${pkg.version}: live meeting transcripts in your terminal, for you and your agents.
 
-Transcription runs on this Mac (Apple's on-device speech recognition). Summaries,
-answers and translations come from your own terminal agent, not from hark.
+Transcription runs on this Mac. Notes on each segment come from an agent you choose; for
+anything else, ask your own agent, which reads the meeting with the commands below.
 
 Open hark (needs a terminal):
   hark                               Your recordings: open, continue, rename, delete
@@ -58,7 +58,7 @@ Everything you can do in hark, an agent can do from the command line:
   hark show [<id>] [--json]          A session's details, agent posts and transcript
   hark segments [--json]             A session's segments: the unit notes and questions are about
   hark transcript [options]          Print a transcript, or one segment of it
-  hark post [options] [text]         Post a result to a session's Agent panel (text or stdin)
+  hark post [options] [text]         Post a result beside a session's transcript (text or stdin)
   hark notes on | off | status       Automatic notes in the open hark (a headless command per segment)
   hark record [options]              Have the open hark start recording
   hark continue <id>                 Have the open hark record more into <id>
@@ -100,13 +100,11 @@ Post options:
   --title <text>      Heading shown above the post
 
 Keys in hark: n new · enter open · c continue · e rename · d delete · esc back ·
-space pause · x stop · [ ] pick a segment · a ask · t translate · s summary ·
-i action items · m automatic notes · p choose agent pane (Rex) · tab focus · ↑↓ scroll ·
+space pause · x stop · [ ] pick a segment · m automatic notes · tab focus · ↑↓ scroll ·
 ? all actions · q quit. Footer keys are buttons; click recordings, lines and notes to select.
 
-Automatic notes run notes.command from the settings once per finished segment, e.g.
-  "notes": { "command": "${NOTES_EXAMPLE.replace(/"/g, '\\"')}" }
-Give it no tools: it reads other people's words.
+Automatic notes run an agent of yours headless once per finished segment: Claude Code,
+Codex or Pi. m opens the Notes dialog to pick it and its model, and starts them.
 
 Files live in ${harkHome()} (set HARK_HOME to move them). Settings: ${configPath()}`);
 }
@@ -309,19 +307,16 @@ async function cmdNotes(action, args) {
     reply = await sendControl({ cmd: "notes", action, session: args.session }, process.env, 5000);
   } catch (err) {
     if (err.code !== "not_running") fail(err.message);
-    const command = loadConfig().notes.command;
+    const runner = notesRunner(loadConfig().notes);
     if (action !== "status") fail(`${err.message} Automatic notes run inside hark.`);
-    reply = { ok: true, open: false, enabled: false, configured: Boolean(command), command: command || null };
+    reply = { ok: true, open: false, enabled: false, configured: Boolean(runner), command: runner?.label || null };
   }
   if (args.json) return console.log(JSON.stringify(reply));
   if (!reply.ok) fail(reply.error);
-  const command = loadConfig().notes.command;
-  if (!command) {
-    console.log(`Automatic notes aren't set up. Add a headless agent command to ${configPath()}, e.g.\n  "notes": { "command": "${NOTES_EXAMPLE.replace(/"/g, '\\"')}" }`);
-    return;
-  }
-  if (reply.open === false) return console.log(`hark isn't open. Notes command: ${command}`);
-  if (!reply.enabled) return console.log(`Automatic notes are off. Turn them on with \`hark notes on\` (command: ${command}).`);
+  const command = notesRunner(loadConfig().notes)?.label;
+  if (!command) return console.log("Automatic notes aren't set up. In hark, press m to choose who writes them.");
+  if (reply.open === false) return console.log(`hark isn't open. Notes are written by ${command}.`);
+  if (!reply.enabled) return console.log(`Automatic notes are off. Turn them on with \`hark notes on\` (written by ${command}).`);
   const doing = reply.state === "working" ? `writing ${reply.job}` : reply.state === "error" ? `last attempt failed: ${reply.error}` : "waiting for the next segment";
   console.log(`Automatic notes are on for ${reply.session} (${reply.from}): ${doing}.`);
 }
@@ -410,15 +405,16 @@ function cmdDoctor() {
     if (speech && !existsSync(speech)) checks.push([false, "speech engine", `${engine}, but the speech you set (${speech}) isn't there`]);
     else checks.push([Boolean(speech), "speech engine", speech ? `${engine}: ${model} with ${speech}` : `${engine}, but speech.cpp isn't installed. Run \`hark speech install\`, or pick ${engine} in the New recording dialog (n).`]);
   } else checks.push([true, "speech engine", "apple. Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
-  const notesCommand = config.notes.command;
-  if (notesCommand) {
-    const bin = notesCommand.trim().split(/\s+/)[0];
-    const found = spawnSync("/bin/sh", ["-c", `command -v ${JSON.stringify(bin)}`], { encoding: "utf8" });
-    const noTools = /--tools\s+(""|'')/.test(notesCommand);
-    checks.push([found.status === 0, "automatic notes", found.status === 0 ? `${notesCommand}${noTools || !/^claude\b/.test(bin) ? "" : '  (add --tools "" so it can\'t run anything)'}` : `${bin} not found`]);
-  } else checks.push([true, "automatic notes", "off: set notes.command to turn them on (see `hark notes`)"]);
+  const runner = notesRunner(config.notes);
+  if (runner) {
+    const bin = runner.argv[0];
+    const found = installed(bin);
+    checks.push([found, "automatic notes", found ? runner.label : `${runner.label}, but ${bin} isn't installed. Pick another in hark's Notes dialog (m).`]);
+  } else {
+    const agents = NOTE_AGENTS.filter((a) => installed(a.bin)).map((a) => a.label);
+    checks.push([true, "automatic notes", `not set up: press m in hark to choose who writes them${agents.length ? ` (found ${agents.join(", ")})` : ""}`]);
+  }
   checks.push([true, "data folder", harkHome()]);
-  checks.push([true, "in Rex", process.env.REX_BLOCK ? "yes: agent requests go to a pane beside hark" : "no: agent prompts are copied to the clipboard"]);
   for (const [ok, name, detail] of checks) console.log(`${ok ? "✓" : "✗"} ${name}${detail ? `: ${detail}` : ""}`);
   process.exitCode = checks.every(([ok]) => ok) ? 0 : 1;
 }

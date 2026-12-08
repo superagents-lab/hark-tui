@@ -7,14 +7,13 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
-import { TASKS, buildPanePrompt, copyToClipboard, harkCommand, inRex, languages, rexPanes, sendToPane } from "./agent.js";
 import { cohereNeedsSpeech, engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
+import { changedRanges } from "./align.js";
 import { installSpeech, SPEECH, speechDir } from "./engines/local.js";
 import { serveControl } from "./control.js";
-import { NOTES_EXAMPLE, NotesWorker, commandName } from "./notes.js";
+import { DEFAULT_EFFORT, NOTE_AGENTS, NOTE_LANGUAGES, NotesWorker, effortsFor, installed, listModels, notesRunner, testRunner } from "./notes.js";
 import {
   clearCurrent,
-  configPath,
   createSession,
   currentSession,
   deleteSession,
@@ -34,8 +33,10 @@ import {
   localeLabel,
   recentEngines,
   recentLocales,
+  replyLanguage,
+  saveConfig,
 } from "./store.js";
-import { findSegment, rulesFor, segmentLines } from "./segments.js";
+import { rulesFor, segmentLines } from "./segments.js";
 import { palette } from "./theme.js";
 import { drawHark } from "./view.js";
 
@@ -91,6 +92,8 @@ function elapsedMs(r, now = Date.now()) {
 }
 
 const RECORDING_PHASES = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
+// How long the words a second pass changed stay lit.
+const REVISION_MARK_MS = 3000;
 
 /** MCP agent bridge (`hark mcp`): lets AI agents inspect (`snapshot`) and drive (`act`) a running hark. */
 export const harkAgent = () => agentServer({ name: "hark", allow: () => true });
@@ -112,7 +115,6 @@ export async function runTui(options = {}) {
   } catch (err) {
     engineProblem = err.message;
   }
-  const cmd = harkCommand({ entry: options.entry, env });
 
   let dark = options.theme === "light" ? false : options.theme === "dark" ? true : await detectDark();
   let colors = palette(dark);
@@ -121,11 +123,10 @@ export async function runTui(options = {}) {
   const ui = {
     view: "library",
     scroll: null, // the transcript's first row in view; null follows the newest line
-    postScroll: null, // the agent panel's; null follows the newest post
+    postScroll: null, // the notes panel's; null follows the newest post
     notice: "",
     error: "",
     modal: null,
-    agentTarget: "",
     selectedSegment: null, // a segment picked with [ ]; null follows the live end
     pinSegment: false, // scroll both panes to the selected segment until you scroll
     now: Date.now(),
@@ -133,9 +134,7 @@ export async function runTui(options = {}) {
   const library = { sessions: [], selected: 0 };
   let viewing = null; // { id, meta, lines, posts }: the session open in the session view
   let rec = null; // the recording in progress, if any
-  const pending = new Map(); // session id -> requests waiting for an agent post
   const recorded = [];
-  let agentBlock = config.agent.block || "";
   let app = null; // tui's app, once it runs
   let closed = false;
   let quitting = false;
@@ -169,14 +168,14 @@ export async function runTui(options = {}) {
       levelDb: live ? rec.levelDb : null,
       lines: viewing.lines,
       draft: live ? rec.draft : "",
+      marks: live ? rec.marks : null,
       posts: viewing.posts,
-      pending: pending.get(viewing.id) || [],
       runs: runsOf(viewing.meta),
       segments: segmentLines(viewing.lines, rulesFor(viewing.meta)),
       otherRecording: rec && !live ? rec.id : elsewhere,
       notes: notes?.sessionId === viewing.id
         ? { configured: true, enabled: notes.enabled, from: notes.from, ...notes.status }
-        : { configured: Boolean(config.notes.command), enabled: false },
+        : { configured: Boolean(notesRunner(config.notes)), enabled: false },
     };
   }
 
@@ -236,6 +235,9 @@ export async function runTui(options = {}) {
     const dir = sessionDir(id, env);
     watched = ["transcript.jsonl", "posts.jsonl", "meta.json"].map((f) => join(dir, f));
     for (const file of watched) watchFile(file, { interval: 400 }, reloadViewing);
+    // The first time a recording is on screen, hark asks how to take notes, once: after Done or
+    // Cancel, m (or the ? menu) opens the dialog again.
+    if (!config.notes.asked && !notesRunner(config.notes) && !ui.modal) notesSettings(id);
     schedule();
   }
 
@@ -252,14 +254,8 @@ export async function runTui(options = {}) {
     viewing.lines = readTranscript(id, {}, env);
     const posts = readPosts(id, env);
     if (posts.length > viewing.posts.length) {
+      // Automatic notes arrive every segment; a post from someone's agent gets a notice.
       const fresh = posts.slice(viewing.posts.length);
-      // A post in a section someone is waiting on settles the oldest such request.
-      const jobs = pending.get(id) || [];
-      for (const post of fresh) {
-        const idx = jobs.findIndex((job) => job.section === post.section);
-        if (idx >= 0) jobs.splice(idx, 1);
-      }
-      // Automatic notes arrive every segment; only replies to you get a notice.
       const reply = fresh.filter((p) => !["recap", "overview"].includes(p.section)).at(-1);
       if (reply) setNotice(`${reply.from} posted ${reply.title || reply.section}${reply.segment ? ` on segment ${reply.segment}` : ""}`);
     }
@@ -339,6 +335,9 @@ export async function runTui(options = {}) {
       levelDb: null,
       draft: "",
       draftTimer: null,
+      lineOf: new Map(), // the engine's line ids → line numbers in the transcript
+      unsettled: new Set(), // lines the engine may still transcribe again
+      marks: new Map(), // n → the ranges of its text a second pass just changed, shown for a while
       error: "",
       stopping: null,
     };
@@ -350,7 +349,7 @@ export async function runTui(options = {}) {
     r.capture.emitter.on("exit", (code, stderr) => onCaptureExit(r, code, stderr));
     showSession(r.id);
     if (continueId) setNotice(`Continuing ${r.id}.`);
-    if (config.notes.command && config.notes.auto) setNotes(r.id, true);
+    if (notesRunner(config.notes) && config.notes.auto) setNotes(r.id, true);
     return r.id;
   }
 
@@ -396,10 +395,15 @@ export async function runTui(options = {}) {
       case "final": {
         const line = r.writer.appendFinal({ text: event.text, startMs: event.startMs, endMs: event.endMs });
         if (line && viewing?.id === r.id) viewing.lines.push(line);
+        if (line && event.id != null) r.lineOf.set(event.id, line.n);
+        if (line && event.revising) r.unsettled.add(line.n);
         r.draft = "";
         if (notes?.sessionId === r.id) notes.kick();
         break;
       }
+      case "revise":
+        onRevise(r, event);
+        break;
       case "level":
         r.levelDb = event.db;
         break;
@@ -411,6 +415,36 @@ export async function runTui(options = {}) {
         break;
     }
     schedule();
+  }
+
+  /**
+   * A second pass over some lines: write their new text, and light up the words it changed for a
+   * few seconds, so the change is seen without moving anything.
+   */
+  function onRevise(r, event) {
+    for (const { id, text } of event.lines || []) {
+      const n = r.lineOf.get(id);
+      const before = n != null ? r.writer.recent.get(n)?.text : null;
+      const line = n != null ? r.writer.reviseLine(n, text) : null;
+      if (!line) continue;
+      if (viewing?.id === r.id) {
+        const i = viewing.lines.findIndex((l) => l.n === n);
+        if (i >= 0) viewing.lines[i] = line;
+      }
+      const ranges = changedRanges(before, line.text);
+      if (!ranges.length) continue;
+      r.marks.set(n, ranges);
+      setTimeout(() => {
+        if (r.marks.get(n) !== ranges) return;
+        r.marks.delete(n);
+        schedule();
+      }, REVISION_MARK_MS).unref();
+    }
+    for (const id of event.settled || []) {
+      r.unsettled.delete(r.lineOf.get(id));
+      r.lineOf.delete(id);
+    }
+    if (notes?.sessionId === r.id) notes.kick();
   }
 
   function onCaptureExit(r, code, stderr) {
@@ -589,7 +623,6 @@ export async function runTui(options = {}) {
         try {
           if (notes?.sessionId === id) setNotes(id, false);
           deleteSession(id, env);
-          pending.delete(id);
           showLibrary();
           setNotice(`Deleted ${id}.`);
         } catch (err) {
@@ -600,128 +633,26 @@ export async function runTui(options = {}) {
     schedule();
   }
 
-  // ---- Agent requests ----
-
-  async function choosePane() {
-    const panes = rexPanes(env);
-    if (panes.length === 0) return null;
-    // Always ask, even with one candidate: typing into a plain shell would run the text.
-    return new Promise((resolve) => {
-      ui.modal = {
-        kind: "pick",
-        title: "Which pane is your agent?",
-        subtitle: "hark will type its requests into this pane and press Return, so pick the one running your agent, not a shell. Press p later to change.",
-        options: panes.map((p) => ({ label: p.label, hint: p.hint, value: p })),
-        selected: 0,
-        onDone: resolve,
-      };
-      schedule();
-    });
-  }
-
-  /** The segment a request is about: the one picked with [ ], else for t the newest. */
-  function targetSegment(task) {
-    if (ui.selectedSegment != null) return ui.selectedSegment;
-    if (task === "translate") return segmentLines(viewing.lines, rulesFor(viewing.meta)).at(-1)?.id ?? null;
-    return null;
-  }
-
-  async function dispatch(task, question = "", segment = targetSegment(task)) {
-    const id = viewing.id;
-    const info = TASKS[task];
-    const lang = languages(config, viewing.meta.locale || defaultLocale());
-    if (viewing.lines.length === 0) {
-      setNotice("Nothing transcribed yet.", true);
-      return;
-    }
-    const jobs = (pending.get(id) || []).filter((j) => Date.now() - j.at < 10 * 60_000);
-    pending.set(id, jobs);
-    if (task !== "ask" && jobs.some((j) => j.task === task && j.segment === segment && j.via !== "clipboard")) {
-      setNotice(`Still waiting for the ${info.title.toLowerCase()} you asked for.`, true);
-      return;
-    }
-    const job = { task, segment, section: info.section, title: segment ? `${info.title}, segment ${segment}` : info.title, at: Date.now() };
-    const prompt = buildPanePrompt(task, { sessionId: id, cmd, question, segment, ...lang });
-
-    if (inRex(env)) {
-      const target = agentBlock ? { id: agentBlock, label: ui.agentTarget || "agent" } : await choosePane();
-      if (target) {
-        try {
-          sendToPane(target.id, prompt, { submit: config.agent.submit !== false });
-          agentBlock = target.id;
-          ui.agentTarget = target.label;
-          jobs.push({ ...job, via: "rex", agent: target.label });
-          setNotice(`Sent to ${target.label}`);
-          return;
-        } catch (err) {
-          agentBlock = "";
-          setNotice(`Couldn't type into that pane (${err.message}). Copied the request instead.`, true);
-        }
-      }
-    }
-    if (copyToClipboard(prompt)) {
-      jobs.push({ ...job, via: "clipboard", agent: "agent" });
-      setNotice("Request copied: paste it into your agent.");
-    } else {
-      setNotice("Couldn't copy the request to the clipboard.", true);
-    }
-  }
-
-  function askFlow() {
-    const segment = ui.selectedSegment;
-    const seg = segment != null ? findSegment(segmentLines(viewing.lines, rulesFor(viewing.meta)), segment) : null;
-    const span = seg ? ` (${new Date(seg.startAt).toTimeString().slice(0, 5)}–${new Date(seg.endAt).toTimeString().slice(0, 5)})` : "";
-    ui.modal = {
-      kind: "input",
-      title: segment != null ? `Ask your agent about segment ${segment}${span}` : "Ask your agent about the meeting",
-      subtitle: segment != null
-        ? "The answer shows under the segment. Press esc first to ask about the whole meeting."
-        : "The question goes to your agent with a pointer to the transcript. Pick a segment with [ ] to ask about just that part.",
-      placeholder: "e.g. What did we decide about pricing?",
-      value: "",
-      onDone: (q) => q && dispatch("ask", q, segment),
-    };
-    schedule();
-  }
-
-  function pickPane() {
-    if (!inRex(env)) {
-      setNotice("Choosing a pane works inside Rex. Elsewhere, requests are copied to the clipboard.", true);
-      return;
-    }
-    if (rexPanes(env).length === 0) {
-      setNotice("No other pane in this Rex tab. Open your agent beside hark first.", true);
-      return;
-    }
-    agentBlock = "";
-    choosePane().then((pane) => {
-      if (!pane) return;
-      agentBlock = pane.id;
-      ui.agentTarget = pane.label;
-      setNotice(`Agent pane: ${pane.label}`);
-    });
-  }
-
   // ---- Automatic notes ----
 
   /** Turn automatic notes on or off for a session. Returns an error message, or "". */
   function setNotes(sessionId, on) {
-    if (on && !config.notes.command) {
-      return `Automatic notes need a headless agent command. Set "notes": { "command": "${NOTES_EXAMPLE.replace(/"/g, '\\"')}" } in ${configPath(env)}.`;
-    }
+    const runner = notesRunner(config.notes);
+    if (on && !runner) return "Automatic notes aren't set up yet: press m in hark to choose who writes them.";
     if (notes && (notes.sessionId !== sessionId || !on)) {
       notes.stop();
       notes.removeAllListeners();
       notes = null;
     }
     if (on) {
-      const lang = languages(config, readMeta(sessionId, env).locale || defaultLocale());
       notes = new NotesWorker({
         sessionId,
-        command: config.notes.command,
-        language: lang.replyLanguage,
+        runner,
+        language: replyLanguage(config),
         env,
         isLive: () => rec?.id === sessionId,
+        // Notes on a segment wait for its lines' second pass.
+        pendingFrom: () => (rec?.id === sessionId && rec.unsettled.size ? Math.min(...rec.unsettled) : Infinity),
       });
       notes.on("change", () => schedule());
       notes.setEnabled(true);
@@ -733,14 +664,150 @@ export async function runTui(options = {}) {
   function notesStatus() {
     return notes
       ? { ok: true, session: notes.sessionId, enabled: notes.enabled, from: notes.from, ...notes.status }
-      : { ok: true, session: null, enabled: false, configured: Boolean(config.notes.command), command: config.notes.command || null };
+      : { ok: true, session: null, enabled: false, configured: Boolean(notesRunner(config.notes)), command: notesRunner(config.notes)?.label || null };
   }
 
+  /** m: notes on or off; the first time, or after they failed, the Notes dialog first. */
+  /** m: notes off when they're on and working; otherwise the Notes dialog, whose Done starts them. */
   function toggleNotes() {
-    const on = !(notes?.sessionId === viewing.id && notes.enabled);
-    const problem = setNotes(viewing.id, on);
-    if (problem) setNotice(problem, true, true);
-    else setNotice(on ? `Automatic notes on: ${commandName(config.notes.command)} writes each segment as it finishes.` : "Automatic notes off.");
+    const mine = notes?.sessionId === viewing.id ? notes : null;
+    if (mine?.enabled && mine.status.state !== "error") {
+      setNotes(viewing.id, false);
+      setNotice("Automatic notes off.");
+    } else notesSettings(viewing.id);
+  }
+
+  /**
+   * The Notes dialog: who writes the notes (an agent installed here), its model (as the agent's
+   * CLI lists them, or one typed in), the language, and whether every recording takes notes.
+   * Test asks the agent for one word, so a missing sign-in shows here. Done keeps the settings
+   * and, with `sessionId`, starts notes in it. Shown once, hark doesn't ask again by itself.
+   */
+  function notesSettings(sessionId = null) {
+    const n = config.notes;
+    const agents = NOTE_AGENTS.filter((a) => installed(a.bin, env)).map((a) => ({ value: a.id, label: a.label }));
+    const agent = agents.some((a) => a.value === n.agent) ? n.agent : agents[0]?.value || "";
+    const language = replyLanguage(config);
+    const languages = NOTE_LANGUAGES.some((l) => l.value === language) ? NOTE_LANGUAGES : [{ value: language, label: language }, ...NOTE_LANGUAGES];
+    const failed = notes?.sessionId === sessionId && notes?.status.state === "error" ? notes.status.error : "";
+    const modal = {
+      kind: "notes",
+      title: "Automatic notes",
+      sessionId,
+      agents,
+      agent,
+      models: {}, // agent → its models, null while they load, or { error }
+      model: agent === n.agent ? n.model || "" : null, // null: the agent's default
+      other: "",
+      effort: n.effort || DEFAULT_EFFORT,
+      language,
+      languages,
+      auto: Boolean(n.auto),
+      agentOpen: false,
+      modelOpen: false,
+      effortOpen: false,
+      languageOpen: false,
+      checking: false,
+      result: !agents.length
+        ? { ok: false, text: "Install Claude Code, Codex or Pi to write notes; hark runs it in the background." }
+        : failed
+          ? { ok: false, text: `Notes failed: ${failed}` }
+          : null,
+      // Done or Cancel: hark has asked.
+      onDone: () => {
+        if (!config.notes.asked) Object.assign(config, saveConfig({ notes: { asked: true } }, env));
+      },
+    };
+    ui.modal = modal;
+    if (agent) loadModels(modal, agent);
+    schedule();
+  }
+
+  /** Fill in an agent's models (its CLI lists them), then settle the model picked for it. */
+  async function loadModels(modal, agent) {
+    if (modal.models[agent] !== undefined) return settleModel(modal);
+    modal.models[agent] = null;
+    try {
+      modal.models[agent] = await listModels(agent, { env });
+    } catch (err) {
+      modal.models[agent] = { error: err.message };
+    }
+    settleModel(modal);
+    schedule();
+  }
+
+  // The Model list's last item: type a model the list doesn't have.
+  const OTHER_MODEL = "\u0000other";
+
+  /** The model the dialog stands for; one the list doesn't know goes in Other. */
+  function settleModel(modal) {
+    const list = modal.models[modal.agent];
+    if (!Array.isArray(list)) return;
+    if (modal.model == null) modal.model = list[0]?.value ?? "";
+    else if (modal.model !== OTHER_MODEL && !list.some((m) => m.value === modal.model)) {
+      modal.other = modal.model;
+      modal.model = OTHER_MODEL;
+    }
+  }
+
+  /** How hard the chosen agent can think with the chosen model. */
+  function effortItems(modal) {
+    const list = modal.models[modal.agent];
+    const model = Array.isArray(list) ? list.find((m) => m.value === modal.model) : null;
+    return effortsFor(modal.agent, model).map((e) => ({ value: e, label: e }));
+  }
+
+  /** The notes settings the dialog stands for; an effort the model can't do becomes one it can. */
+  function notesDraft(modal) {
+    const efforts = effortItems(modal).map((e) => e.value);
+    const effort = !efforts.length || efforts.includes(modal.effort) ? modal.effort : efforts.includes(DEFAULT_EFFORT) ? DEFAULT_EFFORT : efforts[0];
+    return {
+      agent: modal.agent,
+      model: modal.model === OTHER_MODEL ? modal.other.trim() : modal.model || "",
+      effort,
+      auto: modal.auto,
+    };
+  }
+
+  /** Test: ask the chosen agent for one word, and say how that went. */
+  async function testNotes() {
+    const modal = ui.modal;
+    if (modal?.kind !== "notes" || !modal.agent || modal.checking) return;
+    const draft = notesDraft(modal);
+    if (modal.model === OTHER_MODEL && !draft.model) return Object.assign(modal, { result: { ok: false, text: "Type the model's name." } }), schedule();
+    const runner = notesRunner(draft);
+    Object.assign(modal, { checking: true, result: { ok: true, text: `Asking ${runner.label} for a test reply…` } });
+    schedule();
+    const got = await testRunner(runner, { env });
+    modal.checking = false;
+    modal.result = got.ok
+      ? { ok: true, text: `✓ ${runner.label} answered in ${(got.ms / 1000).toFixed(1)} s.` }
+      : { ok: false, text: `✕ ${runner.label}: ${got.error}` };
+    schedule();
+  }
+
+  /** Done: keep the settings, and start notes in the recording the dialog was opened from. */
+  function saveNotes() {
+    const modal = ui.modal;
+    if (modal?.kind !== "notes") return;
+    if (!modal.agent) return modalDone(null);
+    const draft = notesDraft(modal);
+    if (modal.model === OTHER_MODEL && !draft.model) return Object.assign(modal, { result: { ok: false, text: "Type the model's name." } }), schedule();
+    Object.assign(config, saveConfig({ notes: { ...draft, asked: true }, replyLanguage: modal.language }, env));
+    modalDone(null);
+    const runner = notesRunner(config.notes);
+    // Notes running elsewhere start again with the new settings.
+    const running = notes?.enabled && notes.sessionId !== modal.sessionId ? notes.sessionId : null;
+    if (running) {
+      setNotes(running, false);
+      setNotes(running, true);
+    }
+    if (modal.sessionId) {
+      setNotes(modal.sessionId, false);
+      const problem = setNotes(modal.sessionId, true);
+      if (problem) return setNotice(problem, true, true);
+      setNotice(`Automatic notes on: ${runner.label} writes each segment as it finishes.`);
+    } else setNotice(`Notes settings saved: ${runner.label}.`);
   }
 
   // ---- Segments ----
@@ -875,7 +942,19 @@ export async function runTui(options = {}) {
       schedule();
     },
     modalChange: (patch) => {
-      if (ui.modal) {
+      if (ui.modal?.kind === "notes") {
+        const m = ui.modal;
+        // Choosing what's already chosen changes nothing.
+        if ("agent" in patch && patch.agent === m.agent) delete patch.agent;
+        if ("model" in patch && patch.model === m.model) delete patch.model;
+        Object.assign(m, patch);
+        if ("agent" in patch) {
+          m.model = patch.agent === config.notes.agent ? config.notes.model || "" : null;
+          m.other = "";
+          m.result = null;
+          loadModels(m, patch.agent);
+        } else if ("model" in patch || "other" in patch || "effort" in patch) m.result = null;
+      } else if (ui.modal) {
         Object.assign(ui.modal, patch);
         // Another speech model may know other languages.
         if (patch.engine && ui.modal.kind === "record") ui.modal.languages = languageItems(ui.modal.locale, patch.engine);
@@ -888,6 +967,10 @@ export async function runTui(options = {}) {
     },
     modalDone,
     installSpeech: installSpeechAndStart,
+    testNotes,
+    saveNotes,
+    notesEfforts: effortItems,
+    notesEffort: (modal) => notesDraft(modal).effort,
   };
 
   /** Every action for where you are, with its key: for when you don't remember the key. */
@@ -899,6 +982,7 @@ export async function runTui(options = {}) {
         a("New recording", "n"),
         ...(s ? [a("Open the selected recording", "enter"), a("Continue recording into it", "c"), a("Rename it", "e"), a("Delete it", "d")] : []),
         ...(rec ? [a("Back to the recording", "esc")] : []),
+        a("Automatic notes", "m"),
         a("Light or dark colors", "T"),
         a("Quit hark", "q"),
       ];
@@ -910,12 +994,7 @@ export async function runTui(options = {}) {
       ...(live ? [a(rec.phase === "paused" ? "Resume recording" : "Pause recording", "space"), a("Stop recording", "x")] : [a("Continue recording", "c")]),
       a("Previous segment", "["),
       a("Next segment", "]"),
-      a(seg != null ? `Ask about segment ${seg}` : "Ask about the meeting", "a"),
-      a(seg != null ? `Translate segment ${seg}` : "Translate the newest segment", "t"),
-      a("Summary of the meeting", "s"),
-      a("Action items", "i"),
-      a(notesOn ? "Turn automatic notes off" : "Turn automatic notes on", "m"),
-      ...(inRex(env) ? [a("Choose your agent's pane", "p")] : []),
+      a(notesOn ? "Turn automatic notes off" : "Automatic notes…", "m"),
       ...(live ? [] : [a("Rename", "e"), a("Delete", "d")]),
       a(seg != null ? "Back to live" : "Back to recordings", "esc"),
       a("Light or dark colors", "T"),
@@ -965,6 +1044,7 @@ export async function runTui(options = {}) {
     else if (ch === "c") continueSession(selectedSession()?.id);
     else if (ch === "e") renameFlow(selectedSession()?.id);
     else if (ch === "d") deleteFlow(selectedSession()?.id);
+    else if (ch === "m") notesSettings(null);
     else if (key.name === "escape") {
       if (ui.error) setNotice("");
       else if (rec) showSession(rec.id);
@@ -984,11 +1064,6 @@ export async function runTui(options = {}) {
     } else if (ch === "[") stepSegment(-1);
     else if (ch === "]") stepSegment(1);
     else if (ch === "m") toggleNotes();
-    else if (ch === "s") dispatch("summary", "", null);
-    else if (ch === "t") dispatch("translate");
-    else if (ch === "i") dispatch("actions", "", null);
-    else if (ch === "a") askFlow();
-    else if (ch === "p") pickPane();
     else if (ch === "q") quit();
     else if (live && ch === " ") {
       if (rec.phase === "listening") rec.capture.pause();
