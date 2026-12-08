@@ -440,7 +440,7 @@ export async function runTui(options = {}) {
     r.stopping = new Promise((resolve) => (r.stopped = resolve));
     r.phase = "stopping";
     r.capture.stop();
-    // Cohere may still be transcribing the last utterances (or waiting out its rate limit).
+    // Cohere may still be transcribing the last utterances (or still loading its model).
     r.killTimer = setTimeout(() => {
       r.capture.kill();
       setTimeout(() => endRecording(r), 2000).unref();

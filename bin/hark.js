@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineInfo, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
 import { cohereSettings } from "../src/engines/cohere.js";
+import { findUv, MLX_AUDIO } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
 import { NOTES_EXAMPLE } from "../src/notes.js";
 import { findSegment, isClosed, segmentInfo, segmentLines } from "../src/segments.js";
@@ -75,8 +76,9 @@ Recording options (start, record):
   --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: the last one used, else en-US)
   --mic               Listen to the microphone instead of this Mac's audio
   --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
-  --engine <name>     Speech model: apple (on this Mac, word by word), cohere or cohere-nano
-                      (Cohere Transcribe 2: a line per utterance, needs COHERE_API_KEY). Default:
+  --engine <name>     Speech model, all on this Mac: apple, cohere or cohere-nano (Cohere
+                      Transcribe 2 through MLX: more accurate, needs uv; the model downloads on
+                      first use). Default:
                       the one used last, as in the New recording dialog
   --title <text>      Session title
   --theme dark|light  (start only)
@@ -402,9 +404,9 @@ function cmdDoctor() {
   }
   if (engineInfo(engine).engine === "cohere") {
     const c = cohereSettings(config, process.env, { model: engineInfo(engine).model });
-    const keyed = Boolean(c.apiKey) || !c.url.includes("api.cohere.com");
-    checks.push([keyed, "speech engine", keyed ? `cohere: ${c.model} at ${c.url}, ${c.requestsPerMinute} requests/min` : "cohere, but COHERE_API_KEY isn't set"]);
-  } else checks.push([true, "speech engine", "apple (on this Mac). Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
+    const runner = c.python || findUv();
+    checks.push([Boolean(runner), "speech engine", runner ? `${engine}: ${c.model} with ${c.python ? c.python : `uv (${MLX_AUDIO})`}` : `${engine}, but uv isn't installed (brew install uv), and HARK_PYTHON isn't set`]);
+  } else checks.push([true, "speech engine", "apple. Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
   const notesCommand = config.notes.command;
   if (notesCommand) {
     const bin = notesCommand.trim().split(/\s+/)[0];

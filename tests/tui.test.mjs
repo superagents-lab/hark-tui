@@ -2,7 +2,6 @@
 // sessions in a temporary HARK_HOME. Recording needs macOS, so these cover everything else.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -176,7 +175,7 @@ test("a new recording listens for English, or the language picked last time", as
     await wait(200); // the helper's list of languages
     app.press("n");
     assert.match(text(), /◉ System audio/);
-    assert.match(text(), /Speech model: Apple \(on this Mac\)/);
+    assert.match(text(), /Speech model: Apple/);
     assert.match(text(), /Language: English \(United States\)/);
     // Tab past the speech model to the language, open its list, and pick Chinese: the audio
     // choice stays as it was.
@@ -278,25 +277,13 @@ test("tui/agent snapshot and act drive library, session panes, footer and dialog
 });
 
 test("the speech model is picked in the New recording dialog, and remembered", async () => {
-  // A stand-in for Cohere's API, and the helper that hands it raw audio.
-  const requests = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.setEncoding("latin1");
-    req.on("data", (d) => (body += d));
-    req.on("end", () => {
-      requests.push({ model: /name="model"\r\n\r\n([^\r]*)/.exec(body)?.[1], language: /name="language"\r\n\r\n([^\r]*)/.exec(body)?.[1] });
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ text: `第${requests.length}句。` }));
-    });
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  // The helper hands raw audio to a stand-in for the local Cohere worker.
   const env = {
     PATH: process.env.PATH,
     ...freshEnv(),
     HARK_CAPTURE: join(import.meta.dirname, "fixtures", "fake-raw-capture.mjs"),
-    HARK_COHERE_URL: `http://127.0.0.1:${server.address().port}/v2/audio/transcriptions`,
-    HARK_COHERE_RPM: "0",
+    HARK_PYTHON: join(import.meta.dirname, "fixtures", "fake-python.mjs"),
+    HARK_COHERE_DRAFT_MS: "0",
   };
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const until = async (check) => {
@@ -305,6 +292,7 @@ test("the speech model is picked in the New recording dialog, and remembered", a
   const { app, text, quit } = await open(env);
   try {
     app.press("n");
+    assert.match(text(), /Speech model: Apple/);
     // Open the speech model list and pick Nano.
     app.press("tab");
     app.press("enter");
@@ -317,11 +305,8 @@ test("the speech model is picked in the New recording dialog, and remembered", a
     app.press("tab");
     app.press("enter"); // Start
     // The fake helper's audio is a file: it ends by itself once both lines are in.
-    await until(() => /第2句/.test(text()) && /■ /.test(text()));
-    assert.match(text(), /第1句。/);
+    await until(() => /第1句/.test(text()) && /■ /.test(text()));
     assert.match(text(), /· Cohere Nano/);
-    assert.deepEqual(requests.map((r) => r.model), ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0-nano"]);
-    assert.equal(requests[0].language, "en");
     for (let i = 0; i < 3 && !/Recordings/.test(text()); i++) app.press("escape");
     // The next recording starts with the model picked last time.
     app.press("n");
@@ -329,7 +314,6 @@ test("the speech model is picked in the New recording dialog, and remembered", a
     app.press("escape");
   } finally {
     const { recorded } = await quit();
-    server.close();
     assert.equal(readMeta(recorded[0], env).engine, "cohere-nano");
   }
 });

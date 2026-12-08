@@ -1,40 +1,33 @@
-// Cohere Transcribe as a hark engine. Cohere's API (and the open-weight model behind it)
-// transcribes whole clips only, so this is "pseudo-live": hark-capture streams raw audio,
-// the Segmenter cuts it at pauses, and each utterance is sent as one request. Lines appear
-// a pause plus one round trip after they're spoken, instead of word by word.
-//
-// Works with any server that speaks the same multipart API (Cohere's, or an
-// OpenAI-compatible /v1/audio/transcriptions such as vLLM serving the open weights).
+// Cohere Transcribe as a hark engine, run on this Mac (see local.js). The model has no
+// streaming mode: it takes a whole clip and returns its text. So hark-capture streams raw audio,
+// the Segmenter cuts it at pauses, and each utterance is transcribed once when it ends (a line
+// that never changes). While someone is still talking, the utterance so far is transcribed
+// again every `draftEveryMs` for the draft, as Apple's recognizer shows words as they come.
 import { EventEmitter } from "node:events";
-import { Segmenter, SAMPLE_RATE, wavFile } from "./segmenter.js";
+import { Segmenter, SAMPLE_RATE } from "./segmenter.js";
 
-export const COHERE_URL = "https://api.cohere.com/v2/audio/transcriptions";
-export const COHERE_MODEL = "cohere-transcribe-2.0";
 /** The languages Cohere Transcribe 2 knows, as the locales hark offers for them. */
 export const COHERE_LOCALES = ["ar-SA", "de-DE", "el-GR", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR", "vi-VN", "zh-CN"];
 const LANGS = new Set(COHERE_LOCALES.map((tag) => tag.split("-")[0]));
 
 /**
  * The settings for the engine, from config.cohere and the environment. `model` is the one the
- * recording picked (2.0 or Nano); HARK_COHERE_MODEL and cohere.model override it, for servers
- * that name the models differently.
+ * recording picked (2B or Nano); HARK_COHERE_MODEL and cohere.model override it with another
+ * MLX checkpoint (a Hugging Face repo or a folder).
  */
 export function cohereSettings(config = {}, env = process.env, { model = "" } = {}) {
   const c = config.cohere || {};
   return {
-    url: env.HARK_COHERE_URL || c.url || COHERE_URL,
-    model: env.HARK_COHERE_MODEL || c.model || model || COHERE_MODEL,
-    apiKey: env.COHERE_API_KEY || env.CO_API_KEY || c.apiKey || "",
+    model: env.HARK_COHERE_MODEL || c.model || model,
+    python: env.HARK_PYTHON || c.python || "",
     language: env.HARK_COHERE_LANGUAGE || c.language || "",
-    // Trial keys allow 20 requests a minute (and 1,000 a month).
-    requestsPerMinute: Number(env.HARK_COHERE_RPM || c.requestsPerMinute || 20),
-    // Re-send the open utterance this often for interim text (0: off; costs requests).
-    draftEveryMs: Number(env.HARK_COHERE_DRAFT_MS || c.draftEveryMs || 0),
+    // Re-transcribe the utterance in progress this often for the draft (0: no drafts).
+    draftEveryMs: Number(env.HARK_COHERE_DRAFT_MS ?? c.draftEveryMs ?? 1000),
     segmenter: c.segmenter || {},
   };
 }
 
-/** The language field for a locale: "zh-CN" → "zh"; one Cohere doesn't know → "auto". */
+/** The language for a locale: "zh-CN" → "zh"; one Cohere doesn't list → "auto". */
 export function cohereLanguage(locale, override = "") {
   if (override) return override;
   const base = String(locale || "").toLowerCase().split(/[-_]/)[0];
@@ -52,61 +45,28 @@ export function tidyText(text) {
     .trim();
 }
 
-export class HttpError extends Error {
-  constructor(status, body, retryAfterMs) {
-    let detail = body;
-    try {
-      const json = JSON.parse(body);
-      detail = json.message || json.error?.message || json.detail || body;
-    } catch {
-      // not JSON
-    }
-    super(`HTTP ${status}${detail ? `: ${String(detail).slice(0, 200)}` : ""}`);
-    this.status = status;
-    this.retryAfterMs = retryAfterMs;
-  }
-}
-
-/** One request: a WAV in, text out. */
-export async function transcribeClip(wav, { url, apiKey, model, language, fetchImpl = fetch, signal } = {}) {
-  const form = new FormData();
-  form.append("model", model);
-  form.append("language", language);
-  form.append("file", new Blob([wav], { type: "audio/wav" }), "audio.wav");
-  const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
-  const res = await fetchImpl(url, { method: "POST", headers, body: form, signal });
-  if (!res.ok) {
-    const retry = Number(res.headers?.get?.("retry-after"));
-    throw new HttpError(res.status, await res.text().catch(() => ""), Number.isFinite(retry) && retry > 0 ? retry * 1000 : null);
-  }
-  const json = await res.json();
-  return tidyText(json.text);
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 /**
- * Turns raw audio into hark events. Call push(Buffer) with s16le 16 kHz mono audio,
- * end() when it stops; "event" gets draft/final/error events, and end() resolves once
- * every utterance has its text.
+ * Turns raw audio into hark events. `backend.transcribe(pcm, language)` resolves to { text }
+ * (one clip at a time); `backend.ready` resolves once the model is loaded, and utterances wait
+ * until then. Call push(Buffer) with s16le 16 kHz mono audio and end() when it stops; "event"
+ * gets draft/final/error events, and end() resolves once every utterance has its line.
  */
-export function createCohereTranscriber({ locale, settings, fetchImpl = fetch, now = () => Date.now(), sleepImpl = sleep } = {}) {
+export function createCohereTranscriber({ locale, settings, backend, now = () => Date.now() } = {}) {
   const emitter = new EventEmitter();
   const s = settings;
   const language = cohereLanguage(locale, s.language);
   const segmenter = new Segmenter(s.segmenter);
-  const queue = []; // utterances waiting for a request, oldest first
-  const minGapMs = s.requestsPerMinute > 0 ? 60_000 / s.requestsPerMinute : 0;
-  let lastRequestAt = -Infinity;
+  const queue = []; // utterances waiting for their line, oldest first
   let busy = false;
   let fatal = null;
   let ended = false;
+  let ready = false;
   let drained = null;
   let draftShown = "";
-  let lastDraftAt = 0;
+  let status = ""; // shown as the draft while the model loads
+  let lastDraftAt = -Infinity;
   let carry = Buffer.alloc(0);
-  const stats = { requests: 0, segments: 0, audioMs: 0, latencyMs: [] };
-  const controller = new AbortController();
+  const stats = { requests: 0, segments: 0, audioMs: 0, latencyMs: [], computeMs: [] };
 
   const emit = (event) => emitter.emit("event", event);
   const setDraft = (text) => {
@@ -114,47 +74,48 @@ export function createCohereTranscriber({ locale, settings, fetchImpl = fetch, n
     draftShown = text;
     emit({ type: "draft", text });
   };
-  const idleDraft = () => setDraft(segmenter.speaking || queue.length || busy ? "…" : "");
+  const idleDraft = () => setDraft(status || (segmenter.speaking || queue.length || busy ? "…" : ""));
 
-  async function request(wav) {
-    for (let attempt = 0; ; attempt++) {
-      const wait = lastRequestAt + minGapMs - now();
-      if (wait > 0) await sleepImpl(wait);
-      lastRequestAt = now();
-      stats.requests++;
-      try {
-        return await transcribeClip(wav, { url: s.url, apiKey: s.apiKey, model: s.model, language, fetchImpl, signal: controller.signal });
-      } catch (err) {
-        const status = err.status || 0;
-        if (status === 401 || status === 403) throw Object.assign(err, { fatal: true });
-        const retriable = status === 0 || status === 429 || status >= 500;
-        if (!retriable || attempt >= 3 || controller.signal.aborted) throw err;
-        await sleepImpl(err.retryAfterMs ?? 1000 * 2 ** attempt);
-      }
-    }
+  Promise.resolve(backend.ready).then(
+    () => {
+      ready = true;
+      status = "";
+      idleDraft();
+      pump();
+    },
+    (err) => {
+      fatal = err;
+      status = "";
+      setDraft("");
+      emit({ type: "error", code: "local_model", message: err.message });
+      settle();
+    },
+  );
+
+  async function run(pcm) {
+    stats.requests++;
+    const started = now();
+    const { text } = await backend.transcribe(pcm, language);
+    stats.computeMs.push(now() - started);
+    return tidyText(text);
   }
 
   async function pump() {
-    if (busy) return;
+    if (busy || !ready) return;
     busy = true;
     while (queue.length && !fatal) {
-      // Behind (rate limit, slow network)? Send what's waiting as one clip, up to 30 s.
-      let batch = [queue.shift()];
+      // Behind (a slow Mac, a long draft)? Transcribe what's waiting as one clip, up to 30 s.
+      const batch = [queue.shift()];
       while (queue.length && queue[0].endMs - batch[0].startMs <= 30_000) batch.push(queue.shift());
       const first = batch[0];
       const last = batch.at(-1);
       const pcm = batch.length === 1 ? first.pcm : concat(batch.map((b) => b.pcm));
       try {
-        const text = await request(wavFile(pcm));
+        const text = await run(pcm);
         stats.latencyMs.push(now() - last.closedAt);
         if (text) emit({ type: "final", text, startMs: first.startMs, endMs: last.endMs });
       } catch (err) {
-        if (err.fatal) {
-          fatal = err;
-          emit({ type: "error", code: "cohere_auth", message: `Cohere rejected the API key (${err.message}). Set COHERE_API_KEY.` });
-          break;
-        }
-        if (controller.signal.aborted) break;
+        if (fatal) break;
         emit({ type: "final", text: `[couldn't transcribe this part: ${err.message}]`, startMs: first.startMs, endMs: last.endMs, failed: true });
       }
     }
@@ -168,17 +129,18 @@ export function createCohereTranscriber({ locale, settings, fetchImpl = fetch, n
   }
 
   async function interim() {
-    if (!s.draftEveryMs || busy || queue.length || fatal) return;
+    if (!s.draftEveryMs || !ready || busy || queue.length || fatal) return;
     if (now() - lastDraftAt < s.draftEveryMs) return;
     const part = segmenter.partial();
-    if (!part || part.endMs - part.startMs < 1000) return;
+    if (!part || part.endMs - part.startMs < 600) return;
     lastDraftAt = now();
     busy = true;
     try {
-      const text = await request(wavFile(part.pcm));
-      if (segmenter.speaking && text) setDraft(text);
+      const text = await run(part.pcm);
+      // Only while that utterance is still open: once it ends, its line replaces the draft.
+      if (segmenter.speaking && !queue.length && text) setDraft(text);
     } catch {
-      // interim text is optional
+      // drafts are optional
     }
     busy = false;
     if (queue.length) pump();
@@ -199,6 +161,12 @@ export function createCohereTranscriber({ locale, settings, fetchImpl = fetch, n
     emitter,
     language,
     stats,
+    /** Model status for the draft line: "downloading" with a percent, "loading", or "" when ready. */
+    setStatus(text) {
+      if (ready || fatal) return;
+      status = text;
+      idleDraft();
+    },
     push(chunk) {
       if (fatal) return;
       // Keep sample alignment when a chunk splits a 16-bit sample.
@@ -221,10 +189,6 @@ export function createCohereTranscriber({ locale, settings, fetchImpl = fetch, n
         return Promise.resolve(stats);
       }
       return new Promise((resolve) => (drained = () => resolve(stats)));
-    },
-    abort() {
-      queue.length = 0;
-      controller.abort();
     },
   };
 }

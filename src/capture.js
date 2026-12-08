@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COHERE_LOCALES, cohereSettings, createCohereTranscriber } from "./engines/cohere.js";
+import { findUv, startWorker } from "./engines/local.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -29,13 +30,14 @@ export function findCaptureBinary(env = process.env) {
 }
 
 /**
- * The speech models a recording can use. "apple" runs on this Mac; the Cohere ones send each
- * utterance to Cohere Transcribe (or the server in cohere.url).
+ * The speech models a recording can use, all on this Mac: Apple's recognizer (built into macOS),
+ * or Cohere Transcribe 2 through MLX (more accurate, especially on Chinese and on speech that
+ * mixes languages; the model downloads on first use).
  */
 export const ENGINES = [
-  { value: "apple", label: "Apple (on this Mac)", engine: "apple" },
-  { value: "cohere", label: "Cohere Transcribe 2", engine: "cohere", model: "cohere-transcribe-2.0" },
-  { value: "cohere-nano", label: "Cohere Transcribe 2 Nano", engine: "cohere", model: "cohere-transcribe-2.0-nano" },
+  { value: "apple", label: "Apple", engine: "apple" },
+  { value: "cohere", label: "Cohere Transcribe 2 (2.5 GB)", engine: "cohere", model: "mlx-community/cohere-transcribe-2.0-8bit" },
+  { value: "cohere-nano", label: "Cohere Transcribe 2 Nano (0.5 GB)", engine: "cohere", model: "mlx-community/cohere-transcribe-2.0-nano-8bit" },
 ];
 
 export function engineInfo(value) {
@@ -52,8 +54,8 @@ export function resolveEngine(requested, config = {}, env = process.env) {
 /** The engine menu, with what's missing to use each one. */
 export function engineItems(config = {}, env = process.env) {
   const c = cohereSettings(config, env);
-  const keyless = !c.apiKey && c.url.includes("api.cohere.com");
-  return ENGINES.map((e) => ({ value: e.value, label: e.engine === "cohere" && keyless ? `${e.label} (needs COHERE_API_KEY)` : e.label }));
+  const missing = !c.python && !findUv(env);
+  return ENGINES.map((e) => ({ value: e.value, label: e.engine === "cohere" && missing ? `${e.label}, needs uv` : e.label }));
 }
 
 /** The languages the helper can transcribe, and those whose speech model is already on this Mac. */
@@ -112,9 +114,9 @@ export function splitEvents(buffer) {
  * Start capturing. Emits "event" for every helper event and "exit" with the exit code.
  * Returns { emitter, pause(), resume(), stop() }.
  */
-export function startCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env), engine = "apple", config = {}, fetchImpl } = {}) {
+export function startCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env), engine = "apple", config = {}, backend } = {}) {
   const info = engineInfo(engine);
-  if (info.engine === "cohere") return startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl, model: info.model });
+  if (info.engine === "cohere") return startCohereCapture({ locale, source, file, realtime, env, binary, config, model: info.model, backend });
   const emitter = new EventEmitter();
   if (!binary) {
     queueMicrotask(() => {
@@ -160,24 +162,31 @@ export function startCapture({ locale, source = "system", file = null, realtime 
 
 /**
  * The Cohere engine: hark-capture records as usual but skips Apple's recognizer
- * (`--engine raw`) and writes 16 kHz audio to fd 3; Cohere transcribes it utterance by
+ * (`--engine raw`) and writes 16 kHz audio to fd 3; a local worker transcribes it utterance by
  * utterance. Status, level and pause/resume work as with the Apple engine.
  */
-function startCohereCapture({ locale, source, file, realtime, env, binary, config, fetchImpl, model }) {
+function startCohereCapture({ locale, source, file, realtime, env, binary, config, model, backend }) {
   const settings = cohereSettings(config, env, { model });
   const emitter = new EventEmitter();
-  const fail = (code, message) => {
+  if (!binary) {
     queueMicrotask(() => {
-      emitter.emit("event", { type: "error", code, message });
+      emitter.emit("event", { type: "error", code: "missing_helper", message: "The hark-capture helper is missing. Reinstall hark-tui, or run `npm run build:native` in a source checkout." });
       emitter.emit("exit", 1);
     });
     return { emitter, pause() {}, resume() {}, stop() {}, kill() {} };
-  };
-  if (!binary) return fail("missing_helper", "The hark-capture helper is missing. Reinstall hark-tui, or run `npm run build:native` in a source checkout.");
-  if (!settings.apiKey && settings.url.includes("api.cohere.com")) {
-    return fail("cohere_no_key", "The Cohere engine needs an API key: set COHERE_API_KEY (a free trial key works), or cohere.apiKey in hark's settings.");
   }
-  const transcriber = createCohereTranscriber({ locale, settings, fetchImpl });
+  let transcriber = null;
+  const worker = backend || startWorker({
+    model: settings.model,
+    python: settings.python,
+    env,
+    onStatus: (e) => {
+      if (e.type === "downloading") transcriber?.setStatus(`Downloading the Cohere model (first time only)… ${e.percent ?? 0}%`);
+      else if (e.type === "loading") transcriber?.setStatus("Loading the Cohere model…");
+    },
+  });
+  transcriber = createCohereTranscriber({ locale, settings, backend: worker });
+  transcriber.setStatus("Starting the Cohere model…");
   transcriber.emitter.on("event", (event) => emitter.emit("event", event));
 
   const args = file ? ["file", file, ...(realtime ? ["--realtime"] : [])] : ["listen", "--source", source];
@@ -191,7 +200,7 @@ function startCohereCapture({ locale, source, file, realtime, env, binary, confi
     const [events, rest] = splitEvents(buffer + chunk);
     buffer = rest;
     for (const event of events) {
-      if (event.type === "status" && event.state === "listening") Object.assign(event, { engine: "cohere", model: settings.model, language: transcriber.language });
+      if (event.type === "status" && event.state === "listening") Object.assign(event, { model: settings.model, language: transcriber.language });
       // The helper's "stopped" means the audio ended; the last lines may still be on their way.
       if (event.type === "status" && event.state === "stopped") continue;
       emitter.emit("event", event);
@@ -211,7 +220,8 @@ function startCohereCapture({ locale, source, file, realtime, env, binary, confi
     if (exited) return;
     exited = true;
     transcriber.end().then((stats) => {
-      emitter.emit("event", { type: "status", state: "stopped", engine: "cohere", requests: stats.requests, segments: stats.segments });
+      worker.close?.();
+      emitter.emit("event", { type: "status", state: "stopped", segments: stats.segments, requests: stats.requests });
       emitter.emit("exit", code ?? (signal ? 1 : 0), stderr);
     });
   });
@@ -227,7 +237,7 @@ function startCohereCapture({ locale, source, file, realtime, env, binary, confi
     resume: () => send("resume"),
     stop: () => send("stop"),
     kill: () => {
-      transcriber.abort();
+      worker.kill?.();
       child.kill("SIGKILL");
     },
   };

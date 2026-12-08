@@ -211,56 +211,46 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
 - `agent.block`: the Rex pane to send requests to, instead of asking.
 - `agent.submit`: press Return after typing the request into the agent's pane.
 
-## Speech engines
+## Speech models
 
-hark transcribes with Apple's on-device recognizer unless you pick another engine:
+Everything runs on your Mac. Pick the speech model in the New recording dialog (`n`); a new
+recording uses the one picked last time, continuing one keeps its own, and the header names it.
 
-| Engine | How text arrives | Audio goes | Needs |
-|---|---|---|---|
-| `apple` (default) | word by word, as it's spoken | nowhere: it stays on this Mac | nothing |
-| `cohere` | a line per utterance, about a pause plus one round trip after it ends | to Cohere (or your own server) | `COHERE_API_KEY` |
+| Model | Accuracy | Needs |
+|---|---|---|
+| Apple (default) | good on clear English; misses names, jargon and mixed languages | nothing: it's built into macOS |
+| Cohere Transcribe 2 | best, especially on Chinese and Chinese–English | [uv](https://docs.astral.sh/uv/) (`brew install uv`), a 2.5 GB download on first use |
+| Cohere Transcribe 2 Nano | between the two | uv, a 0.5 GB download |
 
-[Cohere Transcribe 2](https://cohere.com/blog/transcribe-2) is more accurate on Chinese and on
-speech that switches between languages, but it has no streaming mode: it takes a whole clip and
-returns its text. So hark cuts the audio at pauses (about half a second of quiet ends an utterance;
-one longer than 12 s is cut at its quietest moment) and sends each utterance as one request.
+[Cohere Transcribe 2](https://cohere.com/blog/transcribe-2) runs through
+[MLX](https://github.com/Blaizzy/mlx-audio). The first time you record with it, uv sets up Python
+and mlx-audio (once, cached) and the model downloads; hark records meanwhile and transcribes
+what it heard once the model is ready. After that it loads in about a second.
 
-Pick the speech model in the New recording dialog (`n`): Apple, Cohere Transcribe 2, or its
-smaller Nano. A new recording uses the one picked last time, and continuing a recording keeps its
-own. The header shows which one a session used. From the command line:
+The model has no streaming mode, so hark cuts the audio at pauses: each utterance becomes a line
+when it ends, and while someone is still talking, the utterance so far is transcribed again every
+second for the draft. On an M-series Mac that takes 0.05–0.2 s each time.
 
-```sh
-export COHERE_API_KEY=…        # a free trial key works: 20 requests a minute, 1,000 a month
-hark start --engine cohere --locale zh-CN      # or cohere-nano
-```
-
-`"engine"` in the settings, or `HARK_ENGINE`, fixes the model for every new recording instead. Each utterance is one
-request, so a trial key covers about an hour or two of conversation a month. When requests fall
-behind the rate limit, hark sends the waiting utterances together (up to 30 s) instead of queueing
-them one by one.
+From the command line, `hark start --engine cohere` (or `cohere-nano`, `apple`); `"engine"` in the
+settings, or `HARK_ENGINE`, fixes it for every new recording.
 
 ```json
 {
-  "engine": "cohere",
   "cohere": {
     "language": "",
-    "url": "https://api.cohere.com/v2/audio/transcriptions",
-    "requestsPerMinute": 20,
-    "draftEveryMs": 0,
+    "draftEveryMs": 1000,
+    "python": "",
+    "model": "",
     "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 12000 }
   }
 }
 ```
 
-- `model`: the model name to send, for a server that names them differently. Without it, the
-  one picked: `cohere-transcribe-2.0` or `cohere-transcribe-2.0-nano`.
-- `language`: the language code to send. Empty: from the recording's language (`zh-CN` → `zh`),
+- `language`: the language to transcribe. Empty: from the recording's language (`zh-CN` → `zh`),
   `auto` for one Cohere doesn't list.
-- `url`: any server with the same multipart API, such as vLLM serving the open weights
-  (`…/v1/audio/transcriptions`); no key needed then. `HARK_COHERE_URL` and `HARK_COHERE_MODEL`
-  override.
-- `draftEveryMs`: also re-send the utterance in progress this often, for text before it ends. Each
-  one is a request; leave it at 0 on a trial key.
+- `draftEveryMs`: how often the draft refreshes; 0 for no draft (lines only).
+- `python`: a Python that has mlx-audio, instead of uv (or `HARK_PYTHON`).
+- `model`: another MLX checkpoint of the model (a Hugging Face repo or a folder).
 
 ## Rex
 
