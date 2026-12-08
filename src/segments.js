@@ -7,10 +7,34 @@
 //
 // A new segment starts at a line when, measured from the segment's first line:
 //   - the speaker paused (pauseMs) and the segment is at least minMs long, or
-//   - the segment is already softMaxMs long (cut at the next sentence), or
+//   - the segment is already softMaxMs long and the line before ended a sentence, or
+//   - the segment is already hardMaxMs long, sentence or not, or
 //   - there was a long silence or a break in recording (breakMs), whatever the length.
+//
+// Sessions keep the rules they were recorded with (meta.segmentation), since notes and answers
+// are attached to segments by number: see rulesFor.
 
-export const SEGMENT_RULES = { minMs: 60_000, pauseMs: 1_500, softMaxMs: 120_000, breakMs: 30_000 };
+export const SEGMENT_RULES = { minMs: 60_000, pauseMs: 1_500, softMaxMs: 120_000, hardMaxMs: 180_000, sentences: true, breakMs: 30_000 };
+
+/** The rules of sessions recorded before meta.segmentation: past softMaxMs, cut at the next line. */
+export const LEGACY_SEGMENT_RULES = { minMs: 60_000, pauseMs: 1_500, softMaxMs: 120_000, hardMaxMs: 120_000, sentences: false, breakMs: 30_000 };
+
+/** The version of SEGMENT_RULES, written into each new session's meta. */
+export const SEGMENTATION = 2;
+
+/** The rules a session's segments follow: those of its version, the legacy ones without one. */
+export function rulesFor(meta) {
+  return (meta?.segmentation ?? 1) >= 2 ? SEGMENT_RULES : LEGACY_SEGMENT_RULES;
+}
+
+// A line that ends a sentence: a full stop, question or exclamation mark (or an ellipsis), maybe
+// followed by a closing quote or bracket.
+const SENTENCE_END = /[.?!。？！…][\s"'”’)）\]」』]*$/;
+
+/** True if the line's text ends a sentence. */
+export function endsSentence(line) {
+  return SENTENCE_END.test(String(line?.text || "").trim());
+}
 
 function lineTimes(line) {
   const start = Date.parse(line.at);
@@ -23,12 +47,14 @@ export function segmentLines(lines, rules = SEGMENT_RULES) {
   const segments = [];
   let current = null;
   let prevEnd = null;
+  let prev = null;
   for (const line of lines) {
     const [start, end] = lineTimes(line);
     if (current) {
       const length = start - current.startAt;
       const gap = start - prevEnd;
-      if (gap >= rules.breakMs || length >= rules.softMaxMs || (length >= rules.minMs && gap >= rules.pauseMs)) {
+      const atSentence = !rules.sentences || endsSentence(prev);
+      if (gap >= rules.breakMs || length >= rules.hardMaxMs || (length >= rules.softMaxMs && atSentence) || (length >= rules.minMs && gap >= rules.pauseMs)) {
         segments.push(current);
         current = null;
       }
@@ -38,6 +64,7 @@ export function segmentLines(lines, rules = SEGMENT_RULES) {
     current.endN = line.n;
     current.endAt = Math.max(current.endAt, end);
     prevEnd = end;
+    prev = line;
   }
   if (current) segments.push(current);
   return segments;

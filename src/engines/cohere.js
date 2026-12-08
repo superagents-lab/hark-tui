@@ -24,8 +24,15 @@ export function cohereSettings(config = {}, env = process.env, { model = "" } = 
     language: env.HARK_COHERE_LANGUAGE || c.language || "",
     // Re-transcribe the utterance in progress this often for the draft (0: no drafts).
     draftEveryMs: Number(env.HARK_COHERE_DRAFT_MS ?? c.draftEveryMs ?? 1000),
+    // "clean" leaves out fillers and repetitions ("um", "uh", "the, the"); "verbatim" keeps them.
+    transcriptMode: transcriptMode(env.HARK_COHERE_TRANSCRIPT_MODE || c.transcriptMode),
     segmenter: c.segmenter || {},
   };
+}
+
+/** The transcript mode Cohere takes: "verbatim", else "clean" (also for a value it doesn't know). */
+export function transcriptMode(value) {
+  return String(value || "").toLowerCase() === "verbatim" ? "verbatim" : "clean";
 }
 
 /** The language for a locale: "zh-CN" → "zh"; one Cohere doesn't list → "auto". */
@@ -47,7 +54,7 @@ export function tidyText(text) {
 }
 
 /**
- * Turns raw audio into hark events. `backend.transcribe(pcm, language)` resolves to { text }
+ * Turns raw audio into hark events. `backend.transcribe(pcm, language, options)` resolves to { text }
  * (one clip at a time); `backend.ready` resolves once the model is loaded, and utterances wait
  * until then. Call push(Buffer) with s16le 16 kHz mono audio and end() when it stops; "event"
  * gets draft/final/error events, and end() resolves once every utterance has its line.
@@ -99,7 +106,7 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
   async function run(pcm) {
     stats.requests++;
     const started = now();
-    const { text } = await backend.transcribe(pcm, language);
+    const { text } = await backend.transcribe(pcm, language, { transcript_mode: s.transcriptMode });
     stats.computeMs.push(now() - started);
     return tidyText(text);
   }
@@ -118,11 +125,12 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
         const text = await run(pcm);
         stats.latencyMs.push(now() - last.closedAt);
         words = "";
-        if (text) emit({ type: "final", text, startMs: first.startMs, endMs: last.endMs });
+        // The line's times are when it was said, without the audio around it the model heard.
+        if (text) emit({ type: "final", text, startMs: first.speechStartMs ?? first.startMs, endMs: last.speechEndMs ?? last.endMs });
       } catch (err) {
         if (fatal) break;
         words = "";
-        emit({ type: "final", text: `[couldn't transcribe this part: ${err.message}]`, startMs: first.startMs, endMs: last.endMs, failed: true });
+        emit({ type: "final", text: `[couldn't transcribe this part: ${err.message}]`, startMs: first.speechStartMs ?? first.startMs, endMs: last.speechEndMs ?? last.endMs, failed: true });
       }
     }
     busy = false;

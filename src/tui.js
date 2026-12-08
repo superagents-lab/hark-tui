@@ -35,7 +35,7 @@ import {
   recentEngines,
   recentLocales,
 } from "./store.js";
-import { findSegment, segmentLines } from "./segments.js";
+import { findSegment, rulesFor, segmentLines } from "./segments.js";
 import { palette } from "./theme.js";
 import { drawHark } from "./view.js";
 
@@ -172,7 +172,7 @@ export async function runTui(options = {}) {
       posts: viewing.posts,
       pending: pending.get(viewing.id) || [],
       runs: runsOf(viewing.meta),
-      segments: segmentLines(viewing.lines),
+      segments: segmentLines(viewing.lines, rulesFor(viewing.meta)),
       otherRecording: rec && !live ? rec.id : elsewhere,
       notes: notes?.sessionId === viewing.id
         ? { configured: true, enabled: notes.enabled, from: notes.from, ...notes.status }
@@ -622,7 +622,7 @@ export async function runTui(options = {}) {
   /** The segment a request is about: the one picked with [ ], else for t the newest. */
   function targetSegment(task) {
     if (ui.selectedSegment != null) return ui.selectedSegment;
-    if (task === "translate") return segmentLines(viewing.lines).at(-1)?.id ?? null;
+    if (task === "translate") return segmentLines(viewing.lines, rulesFor(viewing.meta)).at(-1)?.id ?? null;
     return null;
   }
 
@@ -669,7 +669,7 @@ export async function runTui(options = {}) {
 
   function askFlow() {
     const segment = ui.selectedSegment;
-    const seg = segment != null ? findSegment(segmentLines(viewing.lines), segment) : null;
+    const seg = segment != null ? findSegment(segmentLines(viewing.lines, rulesFor(viewing.meta)), segment) : null;
     const span = seg ? ` (${new Date(seg.startAt).toTimeString().slice(0, 5)}–${new Date(seg.endAt).toTimeString().slice(0, 5)})` : "";
     ui.modal = {
       kind: "input",
@@ -750,7 +750,7 @@ export async function runTui(options = {}) {
    * stepping past the newest goes back to following live.
    */
   function stepSegment(delta) {
-    const segments = segmentLines(viewing.lines);
+    const segments = segmentLines(viewing.lines, rulesFor(viewing.meta));
     if (!segments.length) return;
     const last = segments.at(-1).id;
     let next = ui.selectedSegment == null ? (delta < 0 ? last : 1) : ui.selectedSegment + delta;

@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isClosed, segmentInfo, segmentLines } from "../src/segments.js";
+import { endsSentence, isClosed, LEGACY_SEGMENT_RULES, rulesFor, segmentInfo, segmentLines, SEGMENT_RULES } from "../src/segments.js";
 
 const t0 = Date.parse("2026-12-05T10:00:00Z");
-// A line every `step` seconds lasting `len` seconds, as the capture helper reports them.
-function speech(count, { step = 6, len = 5, from = 0, n = 1 } = {}) {
+// A line every `step` seconds lasting `len` seconds, as the capture helper reports them. Each ends a
+// sentence unless `ended` says which don't.
+function speech(count, { step = 6, len = 5, from = 0, n = 1, ended = () => true } = {}) {
   return Array.from({ length: count }, (_, i) => ({
     n: n + i,
     at: new Date(t0 + (from + i * step) * 1000).toISOString(),
     startMs: (from + i * step) * 1000,
     endMs: (from + i * step + len) * 1000,
-    text: `line ${n + i}`,
+    text: ended(n + i) ? `line ${n + i}.` : `line ${n + i}, and`,
   }));
 }
 
@@ -20,6 +21,32 @@ test("continuous talk is cut at the next sentence after two minutes", () => {
   assert.equal(segs[0].lines.length, 24); // the line at 120 s starts segment 2
   assert.equal(segs[1].startN, 25);
   assert.equal(segs.length, 3);
+});
+
+test("past two minutes, the cut waits for a line that ends a sentence", () => {
+  // Lines 25 to 27 run on (a line cut mid-sentence), so segment 2 starts after line 27 ends one.
+  const segs = segmentLines(speech(60, { step: 5, len: 4.8, ended: (n) => n < 24 || n > 26 }));
+  assert.equal(segs[0].lines.length, 27);
+  assert.equal(segs[1].startN, 28);
+  // The legacy rules cut at the line at 120 s, sentence or not.
+  assert.equal(segmentLines(speech(60, { step: 5, len: 4.8, ended: (n) => n < 24 || n > 26 }), LEGACY_SEGMENT_RULES)[1].startN, 25);
+});
+
+test("past three minutes, a segment is cut even mid-sentence", () => {
+  const segs = segmentLines(speech(60, { step: 5, len: 4.8, ended: () => false }));
+  assert.equal(segs[0].lines.length, 36); // the line at 180 s starts segment 2
+  assert.equal(segs[1].startN, 37);
+});
+
+test("a line ends a sentence at a full stop, question or exclamation mark, in any script", () => {
+  for (const text of ["Done.", "Really?", "好的。", "是吗？", "他说“走吧。”", "(yes!)", "So…"]) assert.ok(endsSentence({ text }), text);
+  for (const text of ["and then", "我们的", "the U.S", ""]) assert.ok(!endsSentence({ text }), text);
+});
+
+test("sessions keep the rules they were recorded with", () => {
+  assert.equal(rulesFor({ segmentation: 2 }), SEGMENT_RULES);
+  assert.equal(rulesFor({}), LEGACY_SEGMENT_RULES);
+  assert.equal(rulesFor(undefined), LEGACY_SEGMENT_RULES);
 });
 
 test("a pause after a minute ends a segment; before a minute it doesn't", () => {

@@ -38,7 +38,7 @@ process.stdin.on("data", (chunk) => {
       audio.delete(req.id);
       if (!samples) send({ type: "error", id: req.id, error: { code: "invalid_argument", option: "audio", message: "the audio has no samples; give at least one" } });
       else if (req.language === "sv") send({ type: "error", id: req.id, error: { code: "out_of_range", option: "language", message: `${model} recognizes ar, de, …, not "sv"` } });
-      else send({ type: "end", id: req.id, text: process.env.FAKE_SPEECH_ECHO ? `${samples} ${req.language}` : `第${++n}句。`, stop: "complete" });
+      else send({ type: "end", id: req.id, text: process.env.FAKE_SPEECH_ECHO ? `${samples} ${req.language}${req.transcript_mode ? ` ${req.transcript_mode}` : ""}` : `第${++n}句。`, stop: "complete" });
     }
   }
 });

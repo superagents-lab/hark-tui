@@ -5,7 +5,7 @@
 // the quietest recent audio. A segment opens after a short run of speech (with some audio
 // from before it, so the first syllable isn't clipped), and closes after `endSilenceMs` of
 // quiet. One that runs past `maxSegmentMs` is cut at its quietest moment near the end, so a
-// speaker who never pauses still gets text every few seconds.
+// speaker who never pauses still gets a line at least every 20 s.
 
 export const SAMPLE_RATE = 16_000;
 const FRAME_MS = 20;
@@ -14,7 +14,10 @@ const FRAME = (SAMPLE_RATE * FRAME_MS) / 1000;
 export const SEGMENTER_DEFAULTS = {
   endSilenceMs: 500, // quiet that ends an utterance
   minSpeechMs: 200, // shorter blips are dropped
-  maxSegmentMs: 12_000, // force a cut past this
+  // Force a cut past this. Long enough that a speaker who rarely pauses is seldom cut mid-sentence
+  // (on hark's eval recordings, 20 s gave 14.3% errors where 12 s gave 15.4%), short enough that
+  // re-transcribing the utterance for its draft stays quick (about 0.3 s at 20 s).
+  maxSegmentMs: 20_000,
   preRollMs: 300, // audio kept from before speech starts
   tailMs: 200, // quiet kept after speech ends
   marginDb: 12, // how far above the noise floor speech must be
@@ -77,7 +80,7 @@ export class Segmenter {
     const seg = this.segment;
     this.segment = null;
     if (!seg || seg.speechFrames * FRAME_MS < this.o.minSpeechMs) return [];
-    return [this.#build(seg.startFrame, seg.chunks)];
+    return [this.#build(seg.startFrame, seg.chunks, seg)];
   }
 
   #frame(pcm, db) {
@@ -96,7 +99,9 @@ export class Segmenter {
       if (this.speechRun >= 3) {
         const chunks = this.history.slice();
         this.history = [];
-        this.segment = { startFrame: index - chunks.length + 1, chunks, speechFrames: this.speechRun, silenceRun: 0 };
+        // Speech began with the run of speech frames that opened it.
+        const firstSpeech = index - this.speechRun + 1;
+        this.segment = { startFrame: index - chunks.length + 1, chunks, speechFrames: this.speechRun, silenceRun: 0, firstSpeech, lastSpeech: index };
         this.speechRun = 0;
       }
       return null;
@@ -107,6 +112,7 @@ export class Segmenter {
     if (isSpeech) {
       seg.speechFrames++;
       seg.silenceRun = 0;
+      seg.lastSpeech = index;
     } else seg.silenceRun++;
 
     if (seg.silenceRun * FRAME_MS >= o.endSilenceMs) {
@@ -116,7 +122,7 @@ export class Segmenter {
       const drop = Math.max(0, seg.silenceRun - Math.ceil(o.tailMs / FRAME_MS));
       const kept = seg.chunks.slice(0, seg.chunks.length - drop);
       this.history = seg.chunks.slice(seg.chunks.length - drop).slice(-Math.ceil(o.preRollMs / FRAME_MS));
-      return this.#build(seg.startFrame, kept);
+      return this.#build(seg.startFrame, kept, seg);
     }
 
     if (seg.chunks.length * FRAME_MS >= o.maxSegmentMs) {
@@ -128,16 +134,26 @@ export class Segmenter {
       }
       const head = seg.chunks.slice(0, cut + 1);
       const rest = seg.chunks.slice(cut + 1);
-      this.segment = { startFrame: seg.startFrame + cut + 1, chunks: rest, speechFrames: rest.filter((c) => c.db > this.floor + o.marginDb).length, silenceRun: 0 };
-      return this.#build(seg.startFrame, head);
+      const restStart = seg.startFrame + cut + 1;
+      // Speech runs through the cut: the head's ends at it, the rest's starts there.
+      this.segment = { startFrame: restStart, chunks: rest, speechFrames: rest.filter((c) => c.db > this.floor + o.marginDb).length, silenceRun: 0, firstSpeech: restStart, lastSpeech: Math.max(seg.lastSpeech, restStart) };
+      return this.#build(seg.startFrame, head, { firstSpeech: seg.firstSpeech, lastSpeech: restStart - 1 });
     }
     return null;
   }
 
-  #build(startFrame, chunks) {
+  /**
+   * An utterance: its audio (`pcm`, from `startMs` to `endMs`, with the pre-roll and the tail the
+   * recognizer hears), and when its speech began and ended (`speechStartMs`, `speechEndMs`), which
+   * is when the line was said.
+   */
+  #build(startFrame, chunks, { firstSpeech = startFrame, lastSpeech = startFrame + chunks.length - 1 } = {}) {
     const pcm = new Int16Array(chunks.length * FRAME);
     chunks.forEach((c, i) => pcm.set(c.pcm, i * FRAME));
-    return { startMs: startFrame * FRAME_MS, endMs: (startFrame + chunks.length) * FRAME_MS, pcm };
+    const endFrame = startFrame + chunks.length;
+    const speechStart = Math.min(Math.max(firstSpeech, startFrame), endFrame - 1);
+    const speechEnd = Math.min(Math.max(lastSpeech + 1, speechStart + 1), endFrame);
+    return { startMs: startFrame * FRAME_MS, endMs: endFrame * FRAME_MS, speechStartMs: speechStart * FRAME_MS, speechEndMs: speechEnd * FRAME_MS, pcm };
   }
 }
 

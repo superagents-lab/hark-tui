@@ -9,7 +9,7 @@ import { cohereSettings } from "../src/engines/cohere.js";
 import { findSpeech, installSpeech, modelDownloaded, SPEECH } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
 import { NOTES_EXAMPLE } from "../src/notes.js";
-import { findSegment, isClosed, segmentInfo, segmentLines } from "../src/segments.js";
+import { findSegment, isClosed, rulesFor, segmentInfo, segmentLines } from "../src/segments.js";
 import { installRex, uninstallRex } from "../src/install.js";
 import {
   SECTIONS,
@@ -148,7 +148,7 @@ function printLines(lines, json) {
 async function cmdTranscript(args) {
   const id = resolveSession(args.session);
   if (args.segment != null) {
-    const segments = segmentLines(readTranscript(id));
+    const segments = segmentLines(readTranscript(id), rulesFor(readMeta(id)));
     const seg = findSegment(segments, args.segment);
     if (!seg) fail(`session ${id} has no segment ${args.segment} (it has ${segments.length}). See \`hark segments --session ${id}\`.`);
     printLines(seg.lines, args.json);
@@ -200,7 +200,7 @@ async function cmdPost(args) {
   const id = resolveSession(args.session);
   const text = args._.slice(1).join(" ") || (await readStdin());
   const section = args.section || "note";
-  if (args.segment != null && !findSegment(segmentLines(readTranscript(id)), args.segment)) fail(`session ${id} has no segment ${args.segment}.`);
+  if (args.segment != null && !findSegment(segmentLines(readTranscript(id), rulesFor(readMeta(id))), args.segment)) fail(`session ${id} has no segment ${args.segment}.`);
   const post = appendPost(id, { from: args.from || "agent", section, title: args.title || "", text, segment: args.segment ?? null });
   if (args.json) console.log(JSON.stringify(post));
   else console.log(`Posted ${section}${post.segment ? ` on segment ${post.segment}` : ""} (#${post.n}) to hark session ${id}.`);
@@ -254,7 +254,7 @@ function cmdSessions(args) {
 
 function cmdSegments(args) {
   const id = resolveSession(args._[1] || args.session);
-  const segments = segmentLines(readTranscript(id));
+  const segments = segmentLines(readTranscript(id), rulesFor(readMeta(id)));
   const live = currentSession() === id;
   const posts = readPosts(id);
   const infos = segments.map((seg) => ({

@@ -158,8 +158,9 @@ const CHUNK_SAMPLES = 16000 * 10;
 
 /**
  * Start the worker. onStatus gets {type:"downloading",percent} while speech.cpp fetches the model,
- * {type:"loading"} once it has it, and {type:"ready"}. Returns { ready, transcribe(pcm, language),
- * close(), kill() }; `ready` rejects if the worker can't start or load the model.
+ * {type:"loading"} once it has it, and {type:"ready"}. Returns { ready, transcribe(pcm, language,
+ * options), close(), kill() }, where `options` are speech.cpp request options such as
+ * { transcript_mode: "clean" }; `ready` rejects if the worker can't start or load the model.
  */
 export function startWorker({ model, speech = "", env = process.env, onStatus = () => {} } = {}) {
   const command = workerCommand(model, { speech, env });
@@ -261,7 +262,7 @@ export function startWorker({ model, speech = "", env = process.env, onStatus = 
   return {
     ready,
     pid: child.pid,
-    transcribe(pcm, language) {
+    transcribe(pcm, language, options = {}) {
       if (failed) return Promise.reject(failed);
       if (!pcm.length) return Promise.resolve({ text: "" });
       const id = String(nextId++);
@@ -272,7 +273,7 @@ export function startWorker({ model, speech = "", env = process.env, onStatus = 
           const body = Buffer.from(part.buffer, part.byteOffset, part.length * 2).toString("base64");
           child.stdin.write(JSON.stringify({ type: "chunk", id, seq, pcm: body }) + "\n");
         }
-        child.stdin.write(JSON.stringify({ type: "transcribe", id, sample_rate: 16000, language }) + "\n");
+        child.stdin.write(JSON.stringify({ ...options, type: "transcribe", id, sample_rate: 16000, language }) + "\n");
       });
     },
     close() {

@@ -29,6 +29,12 @@ test("the segmenter cuts at pauses and keeps time", () => {
   assert.ok(out[0].endMs >= 2200 && out[0].endMs <= 2500, `end ${out[0].endMs}`);
   assert.ok(out[1].startMs >= 2700 && out[1].startMs < 3000, `start ${out[1].startMs}`);
   assert.equal(out[0].pcm.length, ((out[0].endMs - out[0].startMs) * rate) / 1000);
+  // When the words were said: the tones, without the pre-roll and tail around them.
+  assert.ok(Math.abs(out[0].speechStartMs - 1000) <= 100, `speech start ${out[0].speechStartMs}`);
+  assert.ok(Math.abs(out[0].speechEndMs - 2200) <= 100, `speech end ${out[0].speechEndMs}`);
+  assert.ok(Math.abs(out[1].speechStartMs - 3000) <= 100, `speech start ${out[1].speechStartMs}`);
+  // So the gap between the lines is the pause itself (800 ms), not less.
+  assert.ok(out[1].speechStartMs - out[0].speechEndMs >= 700, "gap");
 });
 
 test("the segmenter drops blips and cuts long speech at its quietest point", () => {
@@ -43,6 +49,8 @@ test("the segmenter drops blips and cuts long speech at its quietest point", () 
   assert.ok(out.length >= 3, `got ${out.length} segments`);
   for (const s of out) assert.ok(s.endMs - s.startMs <= 4000);
   for (let i = 1; i < out.length; i++) assert.equal(out[i].startMs, out[i - 1].endMs);
+  // A cut mid-speech: one line's speech ends where the next one's starts.
+  for (let i = 1; i < out.length; i++) assert.equal(out[i].speechStartMs, out[i - 1].speechEndMs);
 });
 
 test("the segmenter accepts chunks of any size", () => {
@@ -83,6 +91,11 @@ test("settings come from the environment before the config", () => {
   assert.equal(s.draftEveryMs, 500);
   assert.equal(cohereSettings({}, {}, { model: "picked" }).model, "picked");
   assert.equal(cohereSettings({}, {}).draftEveryMs, 1000);
+  // Fillers are left out unless asked for; a mode Cohere doesn't know falls back to that.
+  assert.equal(cohereSettings({}, {}).transcriptMode, "clean");
+  assert.equal(cohereSettings({ cohere: { transcriptMode: "verbatim" } }, {}).transcriptMode, "verbatim");
+  assert.equal(cohereSettings({ cohere: { transcriptMode: "verbatim" } }, { HARK_COHERE_TRANSCRIPT_MODE: "clean" }).transcriptMode, "clean");
+  assert.equal(cohereSettings({ cohere: { transcriptMode: "tidy" } }, {}).transcriptMode, "clean");
 });
 
 test("engines resolve from the flag, then HARK_ENGINE, then the config", () => {
@@ -136,6 +149,8 @@ test("the worker sends long clips in 10 s pieces, with the language", async () =
   // A request the model refuses fails alone; the next one works.
   await assert.rejects(w.transcribe(tone(500), "sv"), /not "sv"/);
   assert.equal((await w.transcribe(tone(500), "auto")).text, "8000 auto");
+  // Request options go with the request.
+  assert.equal((await w.transcribe(tone(500), "en", { transcript_mode: "clean" })).text, "8000 en clean");
   w.close();
 });
 
@@ -154,8 +169,8 @@ function fakeBackend(answers, { ready = Promise.resolve() } = {}) {
   return {
     calls,
     ready,
-    async transcribe(pcm, language) {
-      calls.push({ samples: pcm.length, language });
+    async transcribe(pcm, language, options) {
+      calls.push({ samples: pcm.length, language, options });
       const next = answers.shift();
       if (next instanceof Error) throw next;
       return { text: next ?? "" };
@@ -176,6 +191,7 @@ test("each utterance becomes a final line, in order, with its audio times", asyn
   assert.deepEqual(finals.map((e) => e.text), ["第一句。", "第二句。"]);
   assert.ok(finals[0].endMs <= finals[1].startMs);
   assert.equal(backend.calls[0].language, "zh");
+  assert.deepEqual(backend.calls[0].options, { transcript_mode: "clean" });
   assert.equal(stats.segments, 2);
   // A placeholder draft while words are on their way, cleared at the end.
   assert.ok(events.some((e) => e.type === "draft" && e.text === "…"));

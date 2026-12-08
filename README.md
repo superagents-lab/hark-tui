@@ -105,10 +105,25 @@ Markdown. Paused time doesn't count toward a recording's length.
 
 ## Segments
 
-Everything after transcription is about segments: notes, questions, translations. hark starts a new
-segment when the speaker pauses after a minute or more, at the next sentence after two minutes, and
-after any silence of 30 seconds (or when you continue a recording). Segments are worked out from the
-transcript, so they never shift while a recording grows. `hark segments` lists them.
+Everything after transcription is about segments: notes, questions, translations. Segments are
+worked out from the transcript lines, so they never shift while a recording grows; `hark segments`
+lists them. Measured from a segment's first line, hark starts a new one at a line when:
+
+- the segment is a minute long or more, and there were 1.5 s or more between the line and the one
+  before;
+- the segment is two minutes long or more, and the line before ended a sentence (`.` `?` `!` `。`
+  `？` `！` `…`);
+- the segment is three minutes long, sentence or not, so it doesn't grow without end;
+- there were 30 s or more without a line, whatever the length: a long silence, a pause, or a
+  continued recording.
+
+So most segments run two to three minutes, and end between sentences. A line's times are when its
+words were said: with Cohere, without the bit of audio before and after it that the model hears,
+so a pause between lines is the speaker's own.
+
+Each recording keeps the rules it was recorded with (`segmentation` in its `meta.json`), since its
+notes and answers are attached to segments by number. Recordings from before these rules keep the
+older ones: a new segment at the first line past two minutes, sentence or not.
 
 ## Automatic notes
 
@@ -239,7 +254,11 @@ Cohere (hark records meanwhile, as above).
 
 The model has no streaming mode, so hark cuts the audio at pauses: each utterance becomes a line
 when it ends, and while someone is still talking, the utterance so far is transcribed again every
-second for the draft. On an M-series Mac that takes 0.05–0.4 s each time.
+second for the draft. On an M-series Mac that takes 0.05–0.4 s each time. Someone who talks for
+20 s without a pause is cut at the quietest moment near the end, so a line can stop mid-sentence.
+
+The transcript leaves out fillers and repetitions ("um", "uh", "the, the", "呃"); set
+`transcriptMode` to `verbatim` to keep every word as said.
 
 From the command line, `hark start --engine cohere` (or `cohere-nano`, `apple`); `"engine"` in the
 settings, or `HARK_ENGINE`, fixes it for every new recording.
@@ -249,9 +268,10 @@ settings, or `HARK_ENGINE`, fixes it for every new recording.
   "cohere": {
     "language": "",
     "draftEveryMs": 1000,
+    "transcriptMode": "clean",
     "speech": "",
     "model": "",
-    "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 12000 }
+    "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 20000 }
   }
 }
 ```
@@ -259,6 +279,10 @@ settings, or `HARK_ENGINE`, fixes it for every new recording.
 - `language`: the language to transcribe. Empty: from the recording's language (`zh-CN` → `zh`),
   `auto` for one Cohere doesn't list.
 - `draftEveryMs`: how often the draft refreshes; 0 for no draft (lines only).
+- `transcriptMode`: `clean` (the default) leaves out fillers and repetitions; `verbatim` keeps
+  them (or `HARK_COHERE_TRANSCRIPT_MODE`).
+- `segmenter`: `endSilenceMs` is the pause that ends a line; `maxSegmentMs` the longest a line runs
+  before it is cut.
 - `speech`: a `speech` program to run instead of the one hark installs (or `HARK_SPEECH`). It must
   speak speech.cpp's worker protocol 4 (speech.cpp 0.14).
 - `model`: another speech.cpp model to run, such as `cohere-transcribe-2.0:q4_k` (see

@@ -12,7 +12,7 @@
 // other people's speech, and must not be able to make anything run.
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { isClosed, segmentLines } from "./segments.js";
+import { isClosed, rulesFor, segmentLines } from "./segments.js";
 import { appendPost, formatTranscriptText, readMeta, readPosts, readTranscript, renameSession, sessionDir } from "./store.js";
 
 export const NOTES_EXAMPLE = 'claude -p --model haiku --tools "" --strict-mcp-config --no-session-persistence';
@@ -100,8 +100,8 @@ const recapBlock = (post) => `## Segment ${post.segment}\n${post.text}`;
  * where it left off: the first finished segment without a recap, else (once nothing
  * records into it) the meeting notes.
  */
-export function nextJob({ lines, posts, live, now = Date.now(), skip = new Set() }) {
-  const segments = segmentLines(lines);
+export function nextJob({ lines, posts, live, now = Date.now(), skip = new Set(), rules }) {
+  const segments = segmentLines(lines, rules);
   const recapped = new Set(posts.filter((p) => p.section === "recap").map((p) => p.segment));
   const todo = segments.find((seg) => !recapped.has(seg.id) && !skip.has(`recap:${seg.id}`) && isClosed(seg, segments, { live, now }));
   if (todo) {
@@ -188,6 +188,7 @@ export class NotesWorker extends EventEmitter {
       posts: readPosts(this.sessionId, this.env),
       live: this.isLive(),
       skip: this.skip,
+      rules: rulesFor(readMeta(this.sessionId, this.env)),
     });
     if (!job) {
       if (this.status.state === "working") this.setStatus({ state: "idle", job: null });

@@ -25,7 +25,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { segmentLines } from "./segments.js";
+import { rulesFor, segmentLines, SEGMENTATION } from "./segments.js";
 
 export function harkHome(env = process.env) {
   return env.HARK_HOME || join(homedir(), ".hark");
@@ -173,7 +173,7 @@ export function createSession({ title = "", locale, source, engine = "apple" }, 
   const id = newSessionId(new Date(), env);
   const dir = sessionDir(id, env);
   mkdirSync(dir, { recursive: true });
-  const meta = { id, title, locale, source, engine, startedAt: null, endedAt: null, createdAt: new Date().toISOString() };
+  const meta = { id, title, locale, source, engine, segmentation: SEGMENTATION, startedAt: null, endedAt: null, createdAt: new Date().toISOString() };
   writeJsonAtomic(join(dir, "meta.json"), meta);
   writeFileSync(join(dir, "transcript.jsonl"), "");
   return new SessionWriter(id, env);
@@ -471,7 +471,7 @@ export function renderMarkdown(meta, lines, posts = []) {
   if (meta.endedAt) out.push(`- Ended: ${new Date(meta.endedAt).toLocaleString()}`);
   out.push(`- Language: ${meta.locale || "—"} · Source: ${meta.source || "—"}`, "");
 
-  const segments = segmentLines(lines);
+  const segments = segmentLines(lines, rulesFor(meta));
   const span = (seg) => `${hhmm(seg.startAt)}–${hhmm(seg.endAt)}`;
   const heading = (post) => `${post.title || post.section} (${post.from}, ${hhmmss(post.at)})`;
   const notes = latestPost(posts, "summary") || latestPost(posts, "overview");
