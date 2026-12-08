@@ -352,6 +352,11 @@ any machine.
 `hark-capture` can also be used on its own: `native/hark-capture listen --locale en-US` prints JSON
 lines (`draft`, `final`, `level`, `status`, `error`). See `swift/Sources/hark-capture/HarkCapture.swift`.
 
+To release, set the version in `package.json`, add its section to `CHANGELOG.md`, commit, and push a
+tag: `git tag v0.2.0 && git push origin main v0.2.0`. The Release workflow
+(`.github/workflows/release.yml`) builds and tests on macOS, publishes to npm through trusted
+publishing, and creates the GitHub release from the changelog.
+
 ## License
 
 [MIT](LICENSE)

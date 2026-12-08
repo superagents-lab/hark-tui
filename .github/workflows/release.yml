@@ -1,0 +1,105 @@
+# Push a tag like v0.2.0 and this publishes that version: it checks the tag matches
+# package.json, builds the capture helper, runs the tests, publishes to npm through trusted
+# publishing (no token: npm trusts this workflow), and creates the GitHub release with that
+# version's section of CHANGELOG.md.
+#
+# Releasing:
+#   1. Set "version" in package.json and add a "## <version> (<date>)" section to CHANGELOG.md.
+#   2. Commit, then: git tag v<version> && git push origin main v<version>
+#
+# A version already on npm isn't published again, so re-running for a tag only redoes the
+# release. Set the HARK_SIGN_IDENTITY_P12 and HARK_SIGN_IDENTITY_PASSWORD secrets (a Developer ID
+# Application certificate, base64) and the helper is signed.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # the GitHub release
+  id-token: write # npm trusted publishing and provenance
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # The capture helper needs the macOS 26 SDK, on Apple silicon.
+    runs-on: macos-26
+    env:
+      SIGNING: ${{ secrets.HARK_SIGN_IDENTITY_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing needs a newer npm than Node ships with.
+      - run: npm install -g npm@latest
+
+      - name: The tag matches package.json
+        id: version
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match package.json's version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: The changelog has this version
+        run: |
+          awk -v v="${{ steps.version.outputs.version }}" '
+            $0 ~ "^## " { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no section for ${{ steps.version.outputs.version }}"
+            exit 1
+          fi
+
+      - run: npm ci
+
+      - name: Signing certificate
+        if: env.SIGNING == 'true'
+        env:
+          P12: ${{ secrets.HARK_SIGN_IDENTITY_P12 }}
+          P12_PASSWORD: ${{ secrets.HARK_SIGN_IDENTITY_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -1)"
+          echo "HARK_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - run: npm run build:native
+
+      - run: npm test
+
+      - name: Publish to npm
+        run: |
+          if npm view "hark-tui@${{ steps.version.outputs.version }}" version >/dev/null 2>&1; then
+            echo "hark-tui@${{ steps.version.outputs.version }} is on npm already."
+          else
+            npm publish --access public --provenance
+          fi
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag
+          fi
