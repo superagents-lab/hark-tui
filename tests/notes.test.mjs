@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -222,4 +222,40 @@ test("saveConfig merges the notes settings into config.json", () => {
   assert.equal(config.replyLanguage, "Japanese");
   assert.deepEqual({ ...config.notes }, { agent: "codex", model: "", effort: "low", command: "old", auto: true, asked: false });
   assert.equal(loadConfig(env).notes.agent, "codex");
+});
+
+test("meeting notes written after the session ends reach transcript.md, and later notes rename what earlier notes named", async () => {
+  const env = { HARK_HOME: mkdtempSync(join(tmpdir(), "hark-notes-")) };
+  const writer = createSession({ locale: "en-US", source: "system" }, env);
+  writer.markStarted(t0);
+  for (const l of lines) writer.appendFinal({ text: l.text, startMs: l.startMs, endMs: l.endMs });
+  writer.finish();
+  let title = "First minutes";
+  const worker = new NotesWorker({
+    sessionId: writer.id,
+    command: "claude -p",
+    language: "English",
+    env,
+    run: async (command, prompt) => (/meeting has ended/.test(prompt) ? `# ${title}\n\n## Summary\nNotes on ${title}.` : "- notes"),
+  });
+  worker.enabled = true;
+  for (let i = 0; i < 6; i++) await worker.kick();
+  const md = () => readFileSync(join(env.HARK_HOME, "sessions", writer.id, "transcript.md"), "utf8");
+  assert.match(md(), /^# First minutes/);
+  assert.match(md(), /Notes on First minutes\./, "the notes are in transcript.md though they came after it was written");
+
+  // Recorded again into the session: new notes, and their name replaces the one notes gave.
+  appendPost(writer.id, { from: "claude", section: "recap", segment: 3, text: "- more" }, env);
+  title = "The whole meeting";
+  for (let i = 0; i < 3; i++) await worker.kick();
+  assert.equal(readMeta(writer.id, env).title, "The whole meeting");
+  assert.match(md(), /^# The whole meeting/);
+  assert.match(md(), /Notes on The whole meeting\./);
+
+  // A name the person gives stays.
+  renameSession(writer.id, "Weekly sync", env);
+  assert.equal(readMeta(writer.id, env).titleBy, undefined);
+  appendPost(writer.id, { from: "claude", section: "recap", segment: 3, text: "- again" }, env);
+  for (let i = 0; i < 3; i++) await worker.kick();
+  assert.equal(readMeta(writer.id, env).title, "Weekly sync");
 });

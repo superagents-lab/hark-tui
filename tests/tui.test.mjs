@@ -10,6 +10,7 @@ import { createAgent } from "tui/agent";
 import { fakeRelease } from "./fixtures/speech-release.mjs";
 import { appendPost, createSession, readMeta } from "../src/store.js";
 import { runTui } from "../src/tui.js";
+import { sendControl } from "../src/control.js";
 
 function seed(env, title, lines = 30) {
   const w = createSession({ title, locale: "en-US", source: "system" }, env);
@@ -438,4 +439,38 @@ test("starting Cohere without speech.cpp from outside the dialog records nothing
   assert.match(app.screen().join("\n"), /Cohere needs speech\.cpp/);
   app.press("q");
   assert.deepEqual((await exited).recorded, []);
+});
+
+test("turning notes on again for the same session keeps one worker, so each recap is written once", async () => {
+  const env = freshEnv();
+  const id = seed(env, "Weekly sync");
+  // A notes command that counts its runs and answers at once.
+  const calls = join(env.HARK_HOME, "calls");
+  const script = join(env.HARK_HOME, "notes.sh");
+  writeFileSync(script, `#!/bin/sh\ncat >/dev/null\necho x >> "${calls}"\necho "- notes"\n`, { mode: 0o755 });
+  writeFileSync(join(env.HARK_HOME, "config.json"), JSON.stringify({ notes: { asked: true, command: script } }));
+  let app;
+  const exited = runTui({ env, theme: "dark", runApp: (options) => (app = createTestApp({ ...options, columns: 120, rows: 30 })) });
+  try {
+    let status = null;
+    for (let i = 0; i < 50 && !status?.ok; i++) {
+      status = await sendControl({ cmd: "status" }, env).catch(() => null);
+      if (!status?.ok) await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(status?.ok, "hark answers on its control socket");
+    // Twice, as starting a recording into a session whose notes are already on does.
+    await sendControl({ cmd: "notes", action: "on", session: id }, env);
+    await sendControl({ cmd: "notes", action: "on", session: id }, env);
+    const file = join(env.HARK_HOME, "sessions", id, "posts.jsonl");
+    const posts = () => (existsSync(file) ? readFileSync(file, "utf8") : "").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    for (let i = 0; i < 200 && !posts().some((p) => p.section === "summary"); i++) await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 300)); // time for a second worker to post too
+    const recaps = posts().filter((p) => p.section === "recap").map((p) => p.segment);
+    assert.ok(recaps.length > 0);
+    assert.deepEqual(recaps, [...new Set(recaps)], "no segment gets two recaps");
+    assert.equal(posts().filter((p) => p.section === "summary").length, 1);
+  } finally {
+    app.press("q");
+    await exited;
+  }
 });

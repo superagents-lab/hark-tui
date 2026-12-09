@@ -298,7 +298,7 @@ export class SessionWriter {
     const now = new Date().toISOString();
     const runs = runsOf(this.meta()).map((run) => (run.endedAt ? run : { ...closePause(Date.parse(now))(run), endedAt: now }));
     const meta = this.updateMeta({ endedAt: now, runs });
-    writeFileSync(join(this.dir, "transcript.md"), renderMarkdown(meta, readTranscript(this.id, {}, this.env), readPosts(this.id, this.env)));
+    writeMarkdown(this.id, this.env);
     return meta;
   }
 }
@@ -397,11 +397,18 @@ export function listSessions(env = process.env) {
     });
 }
 
-export function renameSession(id, title, env = process.env) {
+/**
+ * Name a session. `by: "notes"` marks a name the meeting notes gave it, which later notes may
+ * replace (a meeting recorded again into its session gets new notes); a name given any other
+ * way is the person's, and stays.
+ */
+export function renameSession(id, title, env = process.env, { by = "" } = {}) {
   const file = join(sessionDir(id, env), "meta.json");
   if (!id || !existsSync(file)) throw new Error(`No hark session "${id}". Run \`hark sessions\` to list them.`);
-  const meta = { ...readJson(file, {}), title: String(title || "").trim() };
+  const { titleBy, ...rest } = readJson(file, {});
+  const meta = { ...rest, title: String(title || "").trim(), ...(by ? { titleBy: by } : {}) };
   writeJsonAtomic(file, meta);
+  if (meta.endedAt) writeMarkdown(id, env);
   return meta;
 }
 
@@ -481,7 +488,15 @@ export function appendPost(id, { from = "agent", section = "note", title = "", t
   const post = { n, at: new Date().toISOString(), from: String(from), section, title: String(title || ""), text: clean };
   if (seg != null) post.segment = seg;
   appendFileSync(file, JSON.stringify(post) + "\n");
+  // transcript.md is written when the session ends, but its meeting notes come after: keep it up to date.
+  const meta = readMeta(id, env);
+  if (meta.endedAt) writeMarkdown(id, env, meta);
   return post;
+}
+
+/** Write the session's transcript.md from its files. */
+export function writeMarkdown(id, env = process.env, meta = readMeta(id, env)) {
+  writeFileSync(join(sessionDir(id, env), "transcript.md"), renderMarkdown(meta, readTranscript(id, {}, env), readPosts(id, env)));
 }
 
 function hhmm(ms) {

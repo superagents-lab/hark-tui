@@ -641,7 +641,9 @@ export async function runTui(options = {}) {
   function setNotes(sessionId, on) {
     const runner = notesRunner(config.notes);
     if (on && !runner) return "Automatic notes aren't set up yet: press m in hark to choose who writes them.";
-    if (notes && (notes.sessionId !== sessionId || !on)) {
+    // Always stop the worker being replaced: a second one on the same session (recording
+    // again into it) would run alongside it and post every recap twice.
+    if (notes) {
       notes.stop();
       notes.removeAllListeners();
       notes = null;

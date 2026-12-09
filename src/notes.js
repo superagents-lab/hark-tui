@@ -375,7 +375,9 @@ export class NotesWorker extends EventEmitter {
     }
   }
 
+  /** For good: a job it is running posts nothing (a new worker on the session does that job). */
   stop() {
+    this.retired = true;
     this.enabled = false;
     clearInterval(this.timer);
     this.timer = null;
@@ -388,7 +390,7 @@ export class NotesWorker extends EventEmitter {
 
   /** Look for work. Called on new lines, on a timer, and when the recording stops. */
   async kick() {
-    if (!this.enabled || this.busy) return;
+    if (!this.enabled || this.busy || this.retired) return;
     const job = nextJob({
       lines: readTranscript(this.sessionId, {}, this.env),
       posts: readPosts(this.sessionId, this.env),
@@ -412,13 +414,15 @@ export class NotesWorker extends EventEmitter {
         : buildSummaryPrompt({ language: this.language });
       const timeoutMs = job.kind === "summary" ? SUMMARY_TIMEOUT_MS : undefined;
       const text = await this.run(this.command, prompt, job.input, { env: this.env, cwd: sessionDir(this.sessionId, this.env), timeoutMs });
+      if (this.retired) return;
       const post = { from: this.from, section: job.kind, text };
       if (job.kind === "recap") post.segment = job.segment;
       if (job.kind === "summary") {
         post.title = "Meeting notes";
-        // Name the meeting, unless someone already did.
+        // Name the meeting, unless someone already did: earlier notes' name is replaced.
         const title = titleOf(text);
-        if (title && !readMeta(this.sessionId, this.env).title) renameSession(this.sessionId, title, this.env);
+        const meta = readMeta(this.sessionId, this.env);
+        if (title && (!meta.title || meta.titleBy === "notes")) renameSession(this.sessionId, title, this.env, { by: "notes" });
       }
       appendPost(this.sessionId, post, this.env);
       this.attempts.delete(id);
