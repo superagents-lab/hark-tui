@@ -307,11 +307,12 @@ export async function runTui(options = {}) {
       writer = openSession(continueId, env);
       const meta = writer.meta();
       locale = locale || meta.locale || defaultLocale();
-      source = source || (meta.source === "mic" ? "mic" : "system");
+      source = file ? "file" : source || (meta.source === "mic" ? "mic" : "system");
       // More of the same meeting: the same speech model, unless one was asked for.
       engine = engine || askedEngine || meta.engine || "apple";
       requireRunner(engine);
-      file = null;
+      // A file read into an earlier session (hark start --continue <id> --file …) is its source.
+      if (file) source = "file";
     } else {
       locale = locale || defaultLocale();
       source = file ? "file" : source || "system";

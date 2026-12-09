@@ -19,9 +19,9 @@ function seed(env, title, lines = 30) {
   return w.id;
 }
 
-async function open(env, { columns = 120, rows = 30 } = {}) {
+async function open(env, { columns = 120, rows = 30, ...options } = {}) {
   let app;
-  const exited = runTui({ env, theme: "dark", control: false, runApp: (options) => (app = createTestApp({ ...options, columns, rows })) });
+  const exited = runTui({ ...options, env, theme: "dark", control: false, runApp: (options) => (app = createTestApp({ ...options, columns, rows })) });
   await new Promise((resolve) => setImmediate(resolve));
   app.settle();
   const text = () => app.screen().join("\n");
@@ -187,6 +187,26 @@ test("records with the helper: lines arrive, space pauses, x stops", async () =>
   } finally {
     const { recorded } = await quit();
     assert.equal(recorded.length, 1);
+  }
+});
+
+test("hark start --continue <id> --file reads the file into that session", async () => {
+  const env = { PATH: process.env.PATH, ...freshEnv(), HARK_CAPTURE: join(import.meta.dirname, "fixtures", "fake-capture.mjs") };
+  const session = createSession({ title: "Earlier", locale: "en-US", source: "system" }, env);
+  const file = join(env.HARK_HOME, "more.wav");
+  writeFileSync(file, "");
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const { app, text, quit } = await open(env, { continueId: session.id, file, realtime: true });
+  try {
+    for (let i = 0; i < 100 && !/Read from/.test(text()); i++) await wait(20);
+    assert.match(text(), /Read from more\.wav\./);
+    assert.match(text(), /Earlier/);
+    app.press("x");
+    app.press("y");
+    for (let i = 0; i < 100 && !/■ /.test(text()); i++) await wait(20);
+  } finally {
+    const { recorded } = await quit();
+    assert.deepEqual(recorded, [session.id]);
   }
 });
 

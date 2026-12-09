@@ -16,6 +16,7 @@ setTimeout(() => {
   send({ type: "draft", text: "Revenue gr" });
   send({ type: "final", text: "Revenue grew 12% last quarter.", startMs: 0, endMs: 2000 });
   send({ type: "final", text: "大家好，今天我们讨论定价。", startMs: 2500, endMs: 4000 });
+  if (args[0] === "file") send({ type: "final", text: `Read from ${args[1].split("/").pop()}.`, startMs: 4500, endMs: 5000 });
 }, 20);
 let rest = "";
 process.stdin.setEncoding("utf8");

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `--realtime` plays a file at the speed it was recorded, a tenth of a second at a time, as a
+  microphone does. It used to fall a second or more behind over a few minutes.
+- `hark start --continue <id> --file <path>` reads the file into that session. It used to record
+  this Mac's audio instead.
+
 ## 0.1.0 (2026-12-09)
 
 The first release.
