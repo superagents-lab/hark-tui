@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-10)
 
 - Cohere and Cohere Nano make words final while someone is still talking: the words two passes
   in a row agree on are final, the rest are the draft. A line is a sentence (or, past 6 s, up to a
