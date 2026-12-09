@@ -229,14 +229,23 @@ final class FileSource: AudioSource, @unchecked Sendable {
             throw CaptureError(code: "file_unreadable", message: "Could not read \(url.path): \(error.localizedDescription)")
         }
         let format = file.processingFormat
-        let chunk = AVAudioFrameCount(format.sampleRate / 2)
+        // In real time, a tenth of a second at a time, as a microphone delivers it. Each chunk waits
+        // for its own moment on the clock, so the time spent reading doesn't add up to a lag.
+        let chunk = AVAudioFrameCount(format.sampleRate / (realtime ? 10 : 2))
         Thread.detachNewThread { [weak self] in
+            let start = Date()
+            var fed = 0.0
             while let self, !self.stopped {
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { break }
                 do { try file.read(into: buffer, frameCount: chunk) } catch { break }
                 if buffer.frameLength == 0 { break }
+                if self.realtime {
+                    // A chunk is handed on once its last sample would have been heard.
+                    fed += Double(buffer.frameLength) / format.sampleRate
+                    let wait = start.addingTimeInterval(fed).timeIntervalSinceNow
+                    if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+                }
                 pipeline.ingest(buffer)
-                if self.realtime { Thread.sleep(forTimeInterval: Double(buffer.frameLength) / format.sampleRate) }
             }
             self?.onEnd?()
         }
