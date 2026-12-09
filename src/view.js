@@ -60,10 +60,11 @@ const hm = (ms) => clock(ms).slice(0, 5);
 
 /**
  * Rows for the transcript: a rule where each segment starts, finalized lines with their
- * time, then the live draft. The selected segment's rule and times stand out.
+ * time, then the live draft, its final words (`draftFinal` characters) set apart from the words
+ * still to change. The selected segment's rule and times stand out.
  * `rows.segStart[id]` is the row of segment id's rule; `rows.segOf[i]` the segment of row i.
  */
-export function transcriptRows(lines, draft, width, ink, { runs = [], segments = [], selected = null } = {}) {
+export function transcriptRows(lines, draft, width, ink, { runs = [], segments = [], selected = null, draftFinal = 0 } = {}) {
   const rows = [];
   rows.segStart = {};
   rows.segOf = [];
@@ -102,8 +103,16 @@ export function transcriptRows(lines, draft, width, ink, { runs = [], segments =
   }
   if (draft) {
     space();
+    // Wrapping only drops and joins spaces, so a row's characters are found by counting the rest.
+    let firm = (sanitize(draft.slice(0, draftFinal)).match(/\S/gu) || []).length;
     wrap(sanitize(draft), textW).forEach((part, i) => {
-      push([span(i === 0 ? "   …     " : " ".repeat(gutter), ink.dim), span(part, ink.italicDim)]);
+      const chars = [...part];
+      let k = 0;
+      for (let seen = 0; k < chars.length && seen < firm; k++) if (/\S/u.test(chars[k])) seen++;
+      firm -= (chars.slice(0, k).join("").match(/\S/gu) || []).length;
+      const head = chars.slice(0, k).join("");
+      const tail = chars.slice(k).join("");
+      push([span(i === 0 ? "   …     " : " ".repeat(gutter), ink.dim), ...(head ? [span(head)] : []), ...(tail ? [span(tail, ink.italicDim)] : [])]);
     });
   }
   return rows;
@@ -350,7 +359,7 @@ function drawSession(frame, state, ink, h) {
   const transcriptW = wide ? W - agentW - 3 : W - 2;
   const tWidth = wide ? transcriptW : W - 3;
   const pWidth = wide ? agentW - 3 : W - 3;
-  const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null };
+  const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null, draftFinal: state.draftFinal || 0 };
   const notes = state.notes || null;
   const tRows = transcriptRows(state.lines, state.draft, tWidth, ink, segView);
   const pRows = postRows(frame, state.posts, pWidth, ink, { ...segView, notesError: notes?.state === "error" ? notes.error : "" });

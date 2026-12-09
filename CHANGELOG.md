@@ -6,6 +6,8 @@
   in a row agree on are final, the rest are the draft. A line is a sentence (or, past 6 s, up to a
   comma), so a speaker who doesn't pause no longer gets a 20 s line, and a line comes 4–5 s after
   it is said instead of 7–8 s.
+- The draft line shows its final words like the rest of the transcript, and only the words
+  still to change dim, so you see a sentence settle as it is said.
 - Each pass hears the 20 s before its words, so the model has the words around them to go on.
 - The second pass is gone: a line is final when it appears and doesn't change later.
   `reviseWindowMs` and `HARK_COHERE_REVISE_MS` no longer do anything; `contextMs` (or

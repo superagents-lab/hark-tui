@@ -227,6 +227,21 @@ test("a finished session shows its length, continue dividers and its own keys", 
   assert.match(live, /x stop/);
 });
 
+test("the draft's final words are plain, the words still to change are dim, across a wrap", () => {
+  const draft = "Revenue grew twelve percent over the quarter and we expect more";
+  const final = "Revenue grew twelve percent over the quarter".length;
+  const { app } = draw(baseState({ draft, draftFinal: final }), 40, 24);
+  const line = app.cell(app.find("Good morning").x, app.find("Good morning").y);
+  const firm = (word) => app.cell(app.find(word).x, app.find(word).y);
+  // Final words, also on the row the draft wraps to, read like a transcript line.
+  assert.equal(firm("Revenue").fg, line.fg);
+  assert.equal(firm("quarter").fg, line.fg);
+  assert.notEqual(firm("expect").fg, line.fg);
+  // An engine that doesn't tell: all of it is the draft.
+  const { app: all } = draw(baseState({ draft }), 40, 24);
+  assert.notEqual(all.cell(all.find("Revenue").x, all.find("Revenue").y).fg, line.fg);
+});
+
 test("transcript lines have a blank row between them", () => {
   const rows = draw(baseState({ draft: "" }), 120, 20).lines;
   const first = rows.findIndex((r) => /Good morning everyone\./.test(r));

@@ -310,8 +310,13 @@ test("words two hypotheses agree on are final while someone still talks, a sente
   // 5.2 s in, still talking: the first sentences are lines already.
   assert.deepEqual(lines().slice(0, 2), ["Alpha beta gamma.", "Delta epsilon zeta."]);
   // The words after them are the draft, the last of them still unsure.
-  const draft = events.filter((e) => e.type === "draft").at(-1).text;
-  assert.match(draft, /^Eta/);
+  const drafts = events.filter((e) => e.type === "draft");
+  assert.match(drafts.at(-1).text, /^Eta/);
+  // Drafts say how much of them is final: the words two passes agreed on, never the unsure one.
+  const split = drafts.filter((d) => d.final > 0);
+  assert.ok(split.length, drafts.map((d) => JSON.stringify(d)).join(" | "));
+  for (const d of split) assert.doesNotMatch(d.text.slice(0, d.final), /-ish/, JSON.stringify(d));
+  assert.ok(split.some((d) => d.final < d.text.length));
   t.push(Buffer.from(sc.pcm.slice(5200 * 16).buffer));
   await t.end();
   // The pause makes the rest final: every word once, in order.

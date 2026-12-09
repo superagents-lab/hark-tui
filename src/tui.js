@@ -166,6 +166,7 @@ export async function runTui(options = {}) {
       levelDb: live ? rec.levelDb : null,
       lines: viewing.lines,
       draft: live ? rec.draft : "",
+      draftFinal: live ? rec.draftFinal : 0,
       posts: viewing.posts,
       runs: runsOf(viewing.meta),
       segments: segmentLines(viewing.lines, rulesFor(viewing.meta)),
@@ -332,6 +333,7 @@ export async function runTui(options = {}) {
       pausedAt: null,
       levelDb: null,
       draft: "",
+      draftFinal: 0, // how much of the draft is final words (an engine that tells)
       draftTimer: null,
       error: "",
       stopping: null,
@@ -380,6 +382,7 @@ export async function runTui(options = {}) {
         break;
       case "draft":
         r.draft = event.text || "";
+        r.draftFinal = event.final || 0;
         if (!r.draftTimer) {
           r.draftTimer = setTimeout(() => {
             r.draftTimer = null;
@@ -391,6 +394,7 @@ export async function runTui(options = {}) {
         const line = r.writer.appendFinal({ text: event.text, startMs: event.startMs, endMs: event.endMs });
         if (line && viewing?.id === r.id) viewing.lines.push(line);
         r.draft = "";
+        r.draftFinal = 0;
         if (notes?.sessionId === r.id) notes.kick();
         break;
       }

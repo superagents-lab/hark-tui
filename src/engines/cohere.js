@@ -125,7 +125,8 @@ export function agreed(before, words) {
  * (LocalAgreement, as whisper_streaming does it). The words after them are the draft. When the
  * utterance ends (a pause), all of its words are final. Final words make lines, a sentence each.
  *
- * Events: "draft" { text }; "final" { id, text, startMs, endMs } for each line; "error".
+ * Events: "draft" { text, final } (`final`: the characters at its start that are final words);
+ * "final" { id, text, startMs, endMs } for each line; "error".
  */
 export function createCohereTranscriber({ locale, settings, backend, now = () => Date.now() } = {}) {
   const emitter = new EventEmitter();
@@ -148,6 +149,7 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
   let ready = false;
   let drained = null;
   let draftShown = "";
+  let draftFinal = 0;
   let status = ""; // shown as the draft while the model loads
   let lastStepAt = -Infinity;
   let untimed = false; // the model gave text without times
@@ -155,10 +157,12 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
   const stats = { requests: 0, segments: 0, audioMs: 0, latencyMs: [], computeMs: [] };
 
   const emit = (event) => emitter.emit("event", event);
-  const setDraft = (text) => {
-    if (text === draftShown) return;
+  // `final`: how many characters at the start of the draft are final words, which won't change.
+  const setDraft = (text, final = 0) => {
+    if (text === draftShown && final === draftFinal) return;
     draftShown = text;
-    emit({ type: "draft", text });
+    draftFinal = final;
+    emit({ type: "draft", text, final });
   };
   const joinWords = (words) => tidyText(words.map((w) => w.text).join(""));
   // The draft line: the model's status while it loads, else the words of the utterance being
@@ -166,7 +170,9 @@ export function createCohereTranscriber({ locale, settings, backend, now = () =>
   const idleDraft = () => {
     const u = utterances[0];
     const words = u ? joinWords([...u.line, ...u.tentative]) : "";
-    setDraft(status || words || (segmenter.speaking || utterances.length || busy ? "…" : ""));
+    if (status || !words) return setDraft(status || (segmenter.speaking || utterances.length || busy ? "…" : ""));
+    const final = joinWords(u.line);
+    setDraft(words, words.startsWith(final) ? final.length : 0);
   };
 
   Promise.resolve(backend.ready).then(

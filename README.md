@@ -266,8 +266,9 @@ Cohere (hark records meanwhile, as above).
 
 The model has no streaming mode, so while someone talks, hark transcribes what they've said since
 the last final word again every second, with the 20 s before it for context. The words that two of
-those in a row agree on are final; the words after them are the draft. A pause of half a second
-makes every word heard final. Final words make lines, a sentence each; a sentence that runs past
+those in a row agree on are final; the words after them are the draft. The draft line shows its
+final words like the rest of the transcript, and only the words still to change dim. A pause of
+half a second makes every word heard final. Final words make lines, a sentence each; a sentence that runs past
 6 s ends its line at a comma, and no line runs past 15 s. On an M-series Mac each pass takes
 0.05–0.4 s, about 0.4 s of work per second of audio for Cohere and 0.2 s for Nano.
 
