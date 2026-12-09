@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-09)
 
 - `--realtime` plays a file at the speed it was recorded, a tenth of a second at a time, as a
   microphone does. It used to fall a second or more behind over a few minutes.
