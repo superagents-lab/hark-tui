@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Cohere and Cohere Nano make words final while someone is still talking: the words two passes
+  in a row agree on are final, the rest are the draft. A line is a sentence (or, past 6 s, up to a
+  comma), so a speaker who doesn't pause no longer gets a 20 s line, and a line comes 4–5 s after
+  it is said instead of 7–8 s.
+- Each pass hears the 20 s before its words, so the model has the words around them to go on.
+- The second pass is gone: a line is final when it appears and doesn't change later.
+  `reviseWindowMs` and `HARK_COHERE_REVISE_MS` no longer do anything; `contextMs` (or
+  `HARK_COHERE_CONTEXT_MS`) sets how much audio each pass hears before its words.
+
 ## 0.1.1 (2026-12-09)
 
 - `--realtime` plays a file at the speed it was recorded, a tenth of a second at a time, as a

@@ -9,9 +9,10 @@
 //       meta.json                 { id, title, locale, source, startedAt, endedAt,
 //                                   runs: [{ startedAt, endedAt, pausedMs, pausedAt }] }
 //                                   one per recording run; pauses don't count as recorded
-//       transcript.jsonl          finalized lines: { n, at, startMs, endMs, text }; a line
-//                                   transcribed again comes again with the same n, its new
-//                                   text and revisedAt (readTranscript keeps the newest)
+//       transcript.jsonl          finalized lines: { n, at, startMs, endMs, text }; in
+//                                   recordings from hark 0.1, a line transcribed again comes
+//                                   again with the same n, its new text and revisedAt
+//                                   (readTranscript keeps the newest)
 //       draft.json                the words still being recognized (overwritten)
 //       posts.jsonl               agent results: { n, at, from, section, title, text, segment }
 //       transcript.md             written when the session ends
@@ -52,8 +53,8 @@ function writeJsonAtomic(file, value) {
 }
 
 /**
- * The lines of a transcript file: one per n, in order, each with its newest text. A revision is
- * appended as the line again, so the first text stays in the file.
+ * The lines of a transcript file: one per n, in order, each with its newest text. hark 0.1
+ * appended a revision as the line again, so the first text stays in the file.
  */
 function linesOf(records) {
   const byN = new Map();
@@ -218,7 +219,6 @@ export class SessionWriter {
     this.dir = sessionDir(id, env);
     this.count = linesOf(readJsonl(join(this.dir, "transcript.jsonl"))).reduce((n, line) => Math.max(n, line.n || 0), 0);
     this.audioStartedAt = null;
-    this.recent = new Map(); // lines written by this run, by n, for revisions
   }
 
   meta() {
@@ -269,18 +269,6 @@ export class SessionWriter {
       text: clean,
     };
     appendFileSync(join(this.dir, "transcript.jsonl"), JSON.stringify(line) + "\n");
-    this.recent.set(line.n, line);
-    return line;
-  }
-
-  /** Line n was transcribed again: append it with its new text. Returns the line, or null. */
-  reviseLine(n, text) {
-    const clean = String(text || "").trim();
-    const before = this.recent.get(n) || readTranscript(this.id, {}, this.env).find((l) => l.n === n);
-    if (!clean || !before || clean === before.text) return null;
-    const line = { ...before, text: clean, revisedAt: new Date().toISOString() };
-    appendFileSync(join(this.dir, "transcript.jsonl"), JSON.stringify(line) + "\n");
-    this.recent.set(n, line);
     return line;
   }
 

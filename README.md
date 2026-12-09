@@ -212,8 +212,7 @@ Everything is plain files under `~/.hark` (set `HARK_HOME` to move it):
   trash/                deleted sessions
   sessions/2026-12-05-1000/
     meta.json           title, language, and each recording run's start and end
-    transcript.jsonl    one finalized line per row: { n, at, startMs, endMs, text }; a line
-                        transcribed again comes again with its n, new text and revisedAt
+    transcript.jsonl    one finalized line per row: { n, at, startMs, endMs, text }
     posts.jsonl         notes and answers: { n, at, from, section, title, text, segment }
     draft.json          the words still being recognized
     transcript.md       written when the session ends
@@ -265,19 +264,16 @@ shows its progress); hark records meanwhile and transcribes what it heard once t
 After that it loads in under a second, though the first start in a while can take about 5 s for
 Cohere (hark records meanwhile, as above).
 
-The model has no streaming mode, so hark cuts the audio at pauses: each utterance becomes a line
-when it ends, and while someone is still talking, the utterance so far is transcribed again every
-second for the draft. On an M-series Mac that takes 0.05–0.4 s each time. Someone who talks for
-20 s without a pause is cut at the quietest moment near the end, so a line can stop mid-sentence.
+The model has no streaming mode, so while someone talks, hark transcribes what they've said since
+the last final word again every second, with the 20 s before it for context. The words that two of
+those in a row agree on are final; the words after them are the draft. A pause of half a second
+makes every word heard final. Final words make lines, a sentence each; a sentence that runs past
+6 s ends its line at a comma, and no line runs past 15 s. On an M-series Mac each pass takes
+0.05–0.4 s, about 0.4 s of work per second of audio for Cohere and 0.2 s for Nano.
 
-Most lines are short (half of them under 4 s), and the model hears only the line. So once lines add
-up to 30 s, or the meeting goes quiet for 2 s, hark transcribes their audio again as one clip, and
-each line gets its part of that text: with the words around it to go on, the model mishears less
-(13.1% of words wrong → 11.1% on hark's test recordings, at about one more second of work per
-minute of audio). A line changes in place, about half a minute after it appeared, and the words that
-changed light up for a few seconds. It keeps its time, where it starts and how it ends (so segments
-don't move), and a pass that only moves punctuation or case changes nothing. A pass that loops or
-doesn't line up with the lines is dropped. A segment's notes wait for its lines' second pass.
+A word is final 1–2 s after it is said, and its line comes once the sentence is final: on a
+38 s stretch of a meeting, a word was in a line 4.6 s after it was said at the median (7.5 s
+before hark 0.2, which waited for a pause), and no line ran past 6.4 s.
 
 The transcript leaves out fillers and repetitions ("um", "uh", "the, the", and their equivalents in other languages); set
 `transcriptMode` to `verbatim` to keep every word as said.
@@ -290,24 +286,24 @@ settings, or `HARK_ENGINE`, fixes it for every new recording.
   "cohere": {
     "language": "",
     "draftEveryMs": 1000,
+    "contextMs": 20000,
     "transcriptMode": "clean",
-    "reviseWindowMs": 30000,
     "speech": "",
     "model": "",
-    "segmenter": { "endSilenceMs": 500, "maxSegmentMs": 20000 }
+    "segmenter": { "endSilenceMs": 500 }
   }
 }
 ```
 
 - `language`: the language to transcribe. Empty: from the recording's language (`zh-CN` → `zh`),
   `auto` for one Cohere doesn't list.
-- `draftEveryMs`: how often the draft refreshes; 0 for no draft (lines only).
+- `draftEveryMs`: how often hark transcribes again while someone talks, for the draft and the
+  words that become final; 0 for lines only, each at a pause.
+- `contextMs`: how much audio before the words being transcribed each pass also hears (or
+  `HARK_COHERE_CONTEXT_MS`).
 - `transcriptMode`: `clean` (the default) leaves out fillers and repetitions; `verbatim` keeps
   them (or `HARK_COHERE_TRANSCRIPT_MODE`).
-- `reviseWindowMs`: how much audio the second pass takes at once; 0 turns it off (or
-  `HARK_COHERE_REVISE_MS`).
-- `segmenter`: `endSilenceMs` is the pause that ends a line; `maxSegmentMs` the longest a line runs
-  before it is cut.
+- `segmenter`: `endSilenceMs` is the pause that makes every word heard final.
 - `speech`: a `speech` program to run instead of the one hark installs (or `HARK_SPEECH`). It must
   speak speech.cpp's worker protocol 4 (speech.cpp 0.14).
 - `model`: another speech.cpp model to run, such as `cohere-transcribe-2.0:q4_k` (see

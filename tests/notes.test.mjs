@@ -27,14 +27,6 @@ test("recaps go segment by segment, only for finished segments", () => {
   assert.equal(nextJob({ ...live, skip: new Set(["recap:1"]) }).segment, 2);
 });
 
-test("a segment's notes wait for its lines' second pass", () => {
-  const live = { lines, posts: [], live: true, now: t0 + 170_000 };
-  // Line 2 (segment 1) may still change: nothing yet.
-  assert.equal(nextJob({ ...live, pendingFrom: 2 }), null);
-  // Only line 3 on (segment 2) may: segment 1 can go.
-  assert.equal(nextJob({ ...live, pendingFrom: 3 }).segment, 1);
-});
-
 test("a recap sees the recaps before it; nothing else while live; meeting notes once it stops", () => {
   const recaps = [1, 2, 3].map((s) => post(s, "recap", { segment: s }));
   const longer = [...lines, line(6, 220)];

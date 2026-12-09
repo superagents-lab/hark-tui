@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -62,21 +62,19 @@ test("a session records finals with wall-clock times and filters by --since", ()
   assert.match(formatTranscriptText(all), /^\[\d\d:\d\d:\d\d\] Good morning\.\n\[\d\d:\d\d:\d\d\] Revenue grew 12%\.$/);
 });
 
-test("a line transcribed again keeps its place and number, and its first text stays in the file", () => {
+test("a line hark 0.1 transcribed again reads with its newest text, in its place", () => {
   const env = freshEnv();
   const writer = createSession({ locale: "zh-CN", source: "system" }, env);
   writer.markStarted(Date.parse("2026-12-05T10:00:00Z"));
-  writer.appendFinal({ text: "贝明塔有一个。", startMs: 0, endMs: 1200 });
+  const first = writer.appendFinal({ text: "贝明塔有一个。", startMs: 0, endMs: 1200 });
   writer.appendFinal({ text: "就是这样。", startMs: 1500, endMs: 2500 });
-  assert.equal(writer.reviseLine(1, "贝明塔有一个。"), null); // unchanged: nothing written
-  const line = writer.reviseLine(1, "badminton有一个。");
-  assert.equal(line.n, 1);
-  assert.ok(line.revisedAt);
+  // As hark 0.1's second pass wrote it: the line again, with its new text.
+  const file = join(env.HARK_HOME, "sessions", writer.id, "transcript.jsonl");
+  appendFileSync(file, JSON.stringify({ ...first, text: "badminton有一个。", revisedAt: "2026-12-05T10:00:30.000Z" }) + "\n");
   const lines = readTranscript(writer.id, {}, env);
   assert.deepEqual(lines.map((l) => [l.n, l.text]), [[1, "badminton有一个。"], [2, "就是这样。"]]);
   assert.equal(lines[0].at, "2026-12-05T10:00:00.000Z");
   assert.equal(listSessions(env)[0].lines, 2);
-  assert.match(readFileSync(join(env.HARK_HOME, "sessions", writer.id, "transcript.jsonl"), "utf8"), /贝明塔/);
   // A new writer (continuing the session) numbers on from the highest line.
   assert.equal(openSession(writer.id, env).appendFinal({ text: "三。", startMs: 0, endMs: 100 }).n, 3);
 });

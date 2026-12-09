@@ -4,8 +4,8 @@
 // An energy detector with an adaptive noise floor: a frame is speech when it is well above
 // the quietest recent audio. A segment opens after a short run of speech (with some audio
 // from before it, so the first syllable isn't clipped), and closes after `endSilenceMs` of
-// quiet. One that runs past `maxSegmentMs` is cut at its quietest moment near the end, so a
-// speaker who never pauses still gets a line at least every 20 s.
+// quiet. One that runs past `maxSegmentMs` is cut at its quietest moment near the end, so noise
+// that never lets up still ends somewhere.
 
 export const SAMPLE_RATE = 16_000;
 const FRAME_MS = 20;
@@ -14,10 +14,9 @@ const FRAME = (SAMPLE_RATE * FRAME_MS) / 1000;
 export const SEGMENTER_DEFAULTS = {
   endSilenceMs: 500, // quiet that ends an utterance
   minSpeechMs: 200, // shorter blips are dropped
-  // Force a cut past this. Long enough that a speaker who rarely pauses is seldom cut mid-sentence
-  // (on hark's eval recordings, 20 s gave 14.3% errors where 12 s gave 15.4%), short enough that
-  // re-transcribing the utterance for its draft stays quick (about 0.3 s at 20 s).
-  maxSegmentMs: 20_000,
+  // Force a cut past this. Words become final while someone talks, so this is only a backstop for
+  // noise the detector takes for speech.
+  maxSegmentMs: 60_000,
   preRollMs: 300, // audio kept from before speech starts
   tailMs: 200, // quiet kept after speech ends
   marginDb: 12, // how far above the noise floor speech must be
@@ -50,10 +49,9 @@ export class Segmenter {
     return Boolean(this.segment);
   }
 
-  /** The open utterance so far (for interim results), or null. */
-  partial() {
-    if (!this.segment) return null;
-    return this.#build(this.segment.startFrame, this.segment.chunks);
+  /** Where the open utterance starts, with its pre-roll, in ms; null when none is open. */
+  get openedMs() {
+    return this.segment ? this.segment.startFrame * FRAME_MS : null;
   }
 
   /** Feed samples (Int16Array). Returns the utterances this closed. */

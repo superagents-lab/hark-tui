@@ -59,52 +59,11 @@ function engineName(engine) {
 const hm = (ms) => clock(ms).slice(0, 5);
 
 /**
- * A line's text as rows of spans, the parts in `ranges` ([start, end) of `text`) in `mark`: the
- * words a second pass just changed. Wrapping only drops and joins spaces, so each character of
- * a row is found again in the text by skipping spaces.
- */
-function markedRows(text, ranges, width, mark) {
-  const pieces = [];
-  let at = 0;
-  for (const [start, end] of ranges) {
-    if (start > at) pieces.push({ text: text.slice(at, start), on: false });
-    pieces.push({ text: text.slice(start, end), on: true });
-    at = end;
-  }
-  pieces.push({ text: text.slice(at), on: false });
-  let src = "";
-  const on = [];
-  for (const piece of pieces) {
-    const clean = sanitize(piece.text);
-    src += clean;
-    for (let i = 0; i < clean.length; i++) on.push(piece.on);
-  }
-  let k = 0;
-  return wrap(src, width).map((row) => {
-    const spans = [];
-    for (const ch of row) {
-      let lit = false;
-      if (/\s/.test(ch)) lit = /\s/.test(src[k] || "") ? on[k++] : false;
-      else {
-        while (k < src.length && /\s/.test(src[k])) k++;
-        lit = on[k];
-        k += ch.length;
-      }
-      const last = spans.at(-1);
-      if (last && last.lit === lit) last.text += ch;
-      else spans.push({ text: ch, lit });
-    }
-    return spans.map((sp) => (sp.lit ? span(sp.text, mark) : span(sp.text)));
-  });
-}
-
-/**
  * Rows for the transcript: a rule where each segment starts, finalized lines with their
- * time, then the live draft. The selected segment's rule and times stand out, and so do the
- * words of a line a second pass just changed (`marks`: n → ranges of its text).
+ * time, then the live draft. The selected segment's rule and times stand out.
  * `rows.segStart[id]` is the row of segment id's rule; `rows.segOf[i]` the segment of row i.
  */
-export function transcriptRows(lines, draft, width, ink, { runs = [], segments = [], selected = null, marks = null } = {}) {
+export function transcriptRows(lines, draft, width, ink, { runs = [], segments = [], selected = null } = {}) {
   const rows = [];
   rows.segStart = {};
   rows.segOf = [];
@@ -136,8 +95,7 @@ export function transcriptRows(lines, draft, width, ink, { runs = [], segments =
       push(rule(`──── continued ${clock(resumedAt)} `, width, ink.dim));
     }
     const inSel = sel && line.n >= sel.startN && line.n <= sel.endN;
-    const ranges = marks?.get(line.n);
-    const parts = ranges ? markedRows(line.text, ranges, textW, ink.brand) : wrap(sanitize(line.text), textW).map((part) => [span(part)]);
+    const parts = wrap(sanitize(line.text), textW).map((part) => [span(part)]);
     parts.forEach((part, i) => {
       push([i === 0 ? span(clock(Date.parse(line.at)) + " ", inSel ? ink.brand : ink.dim) : span(" ".repeat(gutter)), ...part]);
     });
@@ -392,7 +350,7 @@ function drawSession(frame, state, ink, h) {
   const transcriptW = wide ? W - agentW - 3 : W - 2;
   const tWidth = wide ? transcriptW : W - 3;
   const pWidth = wide ? agentW - 3 : W - 3;
-  const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null, marks: state.marks || null };
+  const segView = { runs: state.runs || [], segments: state.segments || [], selected: state.selectedSegment ?? null };
   const notes = state.notes || null;
   const tRows = transcriptRows(state.lines, state.draft, tWidth, ink, segView);
   const pRows = postRows(frame, state.posts, pWidth, ink, { ...segView, notesError: notes?.state === "error" ? notes.error : "" });

@@ -299,13 +299,12 @@ const recapBlock = (post) => `## Segment ${post.segment}\n${post.text}`;
 /**
  * Decide the next job from the session's files alone, so a restarted hark picks up
  * where it left off: the first finished segment without a recap, else (once nothing
- * records into it) the meeting notes. `pendingFrom` is the first line that may still be
- * transcribed again (see engines/cohere.js): a segment from there on waits for it.
+ * records into it) the meeting notes.
  */
-export function nextJob({ lines, posts, live, now = Date.now(), skip = new Set(), rules, pendingFrom = Infinity }) {
+export function nextJob({ lines, posts, live, now = Date.now(), skip = new Set(), rules }) {
   const segments = segmentLines(lines, rules);
   const recapped = new Set(posts.filter((p) => p.section === "recap").map((p) => p.segment));
-  const ready = (seg) => isClosed(seg, segments, { live, now }) && seg.endN < pendingFrom;
+  const ready = (seg) => isClosed(seg, segments, { live, now });
   const todo = segments.find((seg) => !recapped.has(seg.id) && !skip.has(`recap:${seg.id}`) && ready(seg));
   if (todo) {
     // The newest recap of each earlier segment, the last few of them.
@@ -335,7 +334,7 @@ export function nextJob({ lines, posts, live, now = Date.now(), skip = new Set()
  * the screen and `hark notes status`; "change" fires when it changes.
  */
 export class NotesWorker extends EventEmitter {
-  constructor({ sessionId, runner = null, command = "", language, env = process.env, isLive = () => false, pendingFrom = () => Infinity, run = runNotesCommand }) {
+  constructor({ sessionId, runner = null, command = "", language, env = process.env, isLive = () => false, run = runNotesCommand }) {
     super();
     this.sessionId = sessionId;
     // What runs: a runner from notesRunner, or a command line.
@@ -344,7 +343,6 @@ export class NotesWorker extends EventEmitter {
     this.language = language;
     this.env = env;
     this.isLive = isLive;
-    this.pendingFrom = pendingFrom;
     this.run = run;
     this.enabled = false;
     this.busy = false;
@@ -397,7 +395,6 @@ export class NotesWorker extends EventEmitter {
       live: this.isLive(),
       skip: this.skip,
       rules: rulesFor(readMeta(this.sessionId, this.env)),
-      pendingFrom: this.pendingFrom(),
     });
     if (!job) {
       if (this.status.state === "working") this.setStatus({ state: "idle", job: null });

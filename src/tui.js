@@ -8,7 +8,6 @@ import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { cohereNeedsSpeech, engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
-import { changedRanges } from "./align.js";
 import { installSpeech, SPEECH, speechDir } from "./engines/local.js";
 import { serveControl } from "./control.js";
 import { installSkill, removeSkill, skillStatus } from "./skill.js";
@@ -93,8 +92,6 @@ function elapsedMs(r, now = Date.now()) {
 }
 
 const RECORDING_PHASES = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
-// How long the words a second pass changed stay lit.
-const REVISION_MARK_MS = 3000;
 
 /** MCP agent bridge (`hark mcp`): lets AI agents inspect (`snapshot`) and drive (`act`) a running hark. */
 export const harkAgent = () => agentServer({ name: "hark", allow: () => true });
@@ -169,7 +166,6 @@ export async function runTui(options = {}) {
       levelDb: live ? rec.levelDb : null,
       lines: viewing.lines,
       draft: live ? rec.draft : "",
-      marks: live ? rec.marks : null,
       posts: viewing.posts,
       runs: runsOf(viewing.meta),
       segments: segmentLines(viewing.lines, rulesFor(viewing.meta)),
@@ -337,9 +333,6 @@ export async function runTui(options = {}) {
       levelDb: null,
       draft: "",
       draftTimer: null,
-      lineOf: new Map(), // the engine's line ids → line numbers in the transcript
-      unsettled: new Set(), // lines the engine may still transcribe again
-      marks: new Map(), // n → the ranges of its text a second pass just changed, shown for a while
       error: "",
       stopping: null,
     };
@@ -397,15 +390,10 @@ export async function runTui(options = {}) {
       case "final": {
         const line = r.writer.appendFinal({ text: event.text, startMs: event.startMs, endMs: event.endMs });
         if (line && viewing?.id === r.id) viewing.lines.push(line);
-        if (line && event.id != null) r.lineOf.set(event.id, line.n);
-        if (line && event.revising) r.unsettled.add(line.n);
         r.draft = "";
         if (notes?.sessionId === r.id) notes.kick();
         break;
       }
-      case "revise":
-        onRevise(r, event);
-        break;
       case "level":
         r.levelDb = event.db;
         break;
@@ -417,36 +405,6 @@ export async function runTui(options = {}) {
         break;
     }
     schedule();
-  }
-
-  /**
-   * A second pass over some lines: write their new text, and light up the words it changed for a
-   * few seconds, so the change is seen without moving anything.
-   */
-  function onRevise(r, event) {
-    for (const { id, text } of event.lines || []) {
-      const n = r.lineOf.get(id);
-      const before = n != null ? r.writer.recent.get(n)?.text : null;
-      const line = n != null ? r.writer.reviseLine(n, text) : null;
-      if (!line) continue;
-      if (viewing?.id === r.id) {
-        const i = viewing.lines.findIndex((l) => l.n === n);
-        if (i >= 0) viewing.lines[i] = line;
-      }
-      const ranges = changedRanges(before, line.text);
-      if (!ranges.length) continue;
-      r.marks.set(n, ranges);
-      setTimeout(() => {
-        if (r.marks.get(n) !== ranges) return;
-        r.marks.delete(n);
-        schedule();
-      }, REVISION_MARK_MS).unref();
-    }
-    for (const id of event.settled || []) {
-      r.unsettled.delete(r.lineOf.get(id));
-      r.lineOf.delete(id);
-    }
-    if (notes?.sessionId === r.id) notes.kick();
   }
 
   function onCaptureExit(r, code, stderr) {
@@ -655,8 +613,6 @@ export async function runTui(options = {}) {
         language: replyLanguage(config),
         env,
         isLive: () => rec?.id === sessionId,
-        // Notes on a segment wait for its lines' second pass.
-        pendingFrom: () => (rec?.id === sessionId && rec.unsettled.size ? Math.min(...rec.unsettled) : Infinity),
       });
       notes.on("change", () => schedule());
       notes.setEnabled(true);

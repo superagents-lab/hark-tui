@@ -227,19 +227,6 @@ test("a finished session shows its length, continue dividers and its own keys", 
   assert.match(live, /x stop/);
 });
 
-test("the words a second pass changed are lit, the rest of the line isn't", () => {
-  const text = "大家好，今天我们讨论一下 badminton 的计划。";
-  const start = text.indexOf("badminton");
-  const lines = [{ n: 2, at: "2026-12-05T10:00:05.000Z", text }];
-  const { app } = draw(baseState({ draft: "", lines, marks: new Map([[2, [[start, start + 9]]]]) }), 120, 20);
-  const at = app.find("badminton");
-  const lit = app.cell(at.x, at.y);
-  const plain = app.cell(app.find("讨论").x, at.y);
-  assert.notEqual(lit.fg, plain.fg);
-  assert.equal(app.cell(at.x + 8, at.y).fg, lit.fg);
-  assert.equal(app.cell(at.x + 10, at.y).fg, plain.fg);
-});
-
 test("transcript lines have a blank row between them", () => {
   const rows = draw(baseState({ draft: "" }), 120, 20).lines;
   const first = rows.findIndex((r) => /Good morning everyone\./.test(r));

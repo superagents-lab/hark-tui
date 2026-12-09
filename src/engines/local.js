@@ -160,7 +160,9 @@ const CHUNK_SAMPLES = 16000 * 10;
  * Start the worker. onStatus gets {type:"downloading",percent} while speech.cpp fetches the model,
  * {type:"loading"} once it has it, and {type:"ready"}. Returns { ready, transcribe(pcm, language,
  * options), close(), kill() }, where `options` are speech.cpp request options such as
- * { transcript_mode: "clean" }; `ready` rejects if the worker can't start or load the model.
+ * { transcript_mode: "clean", timestamps: true }, and transcribe resolves to { text, stop,
+ * tokens } (tokens: the words with their times, with timestamps); `ready` rejects if the worker
+ * can't start or load the model.
  */
 export function startWorker({ model, speech = "", env = process.env, onStatus = () => {} } = {}) {
   const command = workerCommand(model, { speech, env });
@@ -227,7 +229,7 @@ export function startWorker({ model, speech = "", env = process.env, onStatus = 
       } else if (e.type === "fatal") {
         fail(`The local model didn't load: ${e.error?.message || "unknown error"}`);
       } else if (e.type === "end") {
-        settle(e.id, null, { text: e.text || "", stop: e.stop });
+        settle(e.id, null, { text: e.text || "", stop: e.stop, tokens: e.tokens });
       } else if (e.type === "error" && e.id != null) {
         settle(e.id, new Error(e.error?.message || "unknown error"));
       } else if (e.type === "cancelled") {
