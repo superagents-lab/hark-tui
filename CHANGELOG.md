@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (2026-12-12)
+
+- hark runs on tui 0.5.0. The switch in the Notes dialog draws a track and knob (`━━●`).
+- Summaries, notes and answers wrap Chinese and Japanese text between characters, so each line
+  fills; Korean wraps at spaces, and Japanese keeps closing punctuation off a line's start.
+- On SIGTERM, SIGHUP, SIGINT or SIGQUIT, hark gives the capture helper 1.5 s to finish its last
+  words, then closes the recording with what it has, and exits with the signal's code (143 for
+  SIGTERM). Quitting with `q` or `x` still waits for the helper as before.
+
 ## 0.2.0 (2026-12-10)
 
 - Cohere and Cohere Nano make words final while someone is still talking: the words two passes
