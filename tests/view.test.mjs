@@ -180,6 +180,9 @@ test("level meter and CJK-aware wrapping", () => {
   assert.deepEqual(wrap("大家好，今天我们讨论 pricing 和定价。", 10), ["大家好，今", "天我们讨论", "pricing 和", "定价。"]);
   assert.deepEqual(wrap("👩‍💻👩‍💻👩‍💻", 4), ["👩‍💻👩‍💻", "👩‍💻"]);
   assert.deepEqual(wrap("a\n\nb", 10), ["a", "", "b"]);
+  assert.ok(wrap("日本語のテキストを折り返します。カタカナもテスト。", 8).every((line) => !line.startsWith("。")), "closing punctuation never starts a line");
+  assert.deepEqual(wrap("안녕하세요 여러분 오늘은", 10), ["안녕하세요", "여러분", "오늘은"], "Korean breaks at spaces");
+  assert.deepEqual(wrap("", 10), [""]);
 });
 
 test("the recordings list shows each session and the selection", () => {
