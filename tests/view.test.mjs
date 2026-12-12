@@ -318,7 +318,7 @@ test("the Notes dialog is fields like New recording's, and says how the check we
   assert.match(text, /Model: haiku/);
   assert.match(text, /Thinking: low/);
   assert.match(text, /Notes in: 简体中文/);
-  assert.match(text, /\[●\] Take notes in every recording/);
+  assert.match(text, /━━● Take notes in every recording/);
   assert.match(text, /Not logged in/);
   assert.doesNotMatch(text, /Pi/, "the other agents stay in the closed list");
   // The model list ends with Other…, which asks for a name.
