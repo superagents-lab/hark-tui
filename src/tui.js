@@ -84,6 +84,9 @@ export function keyFor(shortcut) {
   };
 }
 
+// tui waits up to 2 s for `onSignal`; leave room to close the recording after the helper.
+const SIGNAL_GRACE_MS = 1500;
+
 /** Recorded time of a recording in progress: earlier runs, plus this one without its pauses. */
 function elapsedMs(r, now = Date.now()) {
   if (!r.startedAt) return r.priorMs;
@@ -1128,19 +1131,28 @@ export async function runTui(options = {}) {
     unwatchViewing();
     notes?.stop();
     control?.close();
-    process.off("SIGTERM", onSignal);
-    process.off("SIGHUP", onSignal);
     app?.stop?.();
     exitResolve({ recorded });
   }
 
-  const onSignal = () => quit({ ask: false });
+  /**
+   * SIGTERM, SIGHUP, SIGINT or SIGQUIT: tui has given the terminal back and waits for this up
+   * to two seconds before the process exits. The helper gets most of that to flush its last
+   * words; if it isn't done by then it's stopped, and the recording is closed (meta and
+   * Markdown written) with what it has.
+   */
+  async function onSignal() {
+    quitting = true;
+    const r = rec;
+    const stopped = stopRecording();
+    await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, SIGNAL_GRACE_MS))]);
+    if (r && rec === r) {
+      r.capture.kill();
+      endRecording(r);
+    }
+    shutdown();
+  }
 
-  // tui takes the terminal: the alternate screen, raw keys, paste, the mouse. It ends a
-  // process on SIGTERM and SIGHUP; hark stops its recording first (the helper flushes its
-  // last words), so those signals are hark's own.
-  const signals = ["SIGTERM", "SIGHUP"];
-  const before = new Map(signals.map((name) => [name, new Set(process.listeners(name))]));
   refreshLibrary();
   const agent = options.agent === false ? undefined : (options.agent ?? (options.runApp ? undefined : harkAgent()));
   app = (options.runApp || runApp)({
@@ -1151,12 +1163,9 @@ export async function runTui(options = {}) {
     keys: (key) => handleKey(key),
     mouse: true,
     theme: colors.theme,
+    onSignal,
     ...(agent ? { agent } : {}),
   });
-  for (const name of signals) {
-    for (const listener of process.listeners(name)) if (!before.get(name).has(listener)) process.off(name, listener);
-    process.on(name, onSignal);
-  }
   // Ctrl+C that nothing took (a dialog is open): tui gives the terminal back; stop cleanly.
   app.done?.().then(() => {
     if (!closed) {
