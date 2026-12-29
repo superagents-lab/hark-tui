@@ -147,6 +147,8 @@ test("notesRunner picks an agent hark knows, or the person's own command", () =>
   const claude = notesRunner({ agent: "claude" });
   assert.deepEqual(claude.argv.slice(0, 4), ["claude", "-p", "--model", "haiku"]);
   assert.ok(claude.argv.includes("--tools") && claude.argv[claude.argv.indexOf("--tools") + 1] === "", "no tools");
+  assert.ok(claude.argv.includes("--setting-sources") && claude.argv[claude.argv.indexOf("--setting-sources") + 1] === "", "skips user CLAUDE.md and hooks");
+  assert.ok(claude.argv.includes("--system-prompt") && claude.argv[claude.argv.indexOf("--system-prompt") + 1].length > 0, "replaces default coding-agent system prompt");
   assert.equal(claude.label, "Claude Code · haiku");
   assert.equal(notesRunner({ agent: "claude", model: "sonnet" }).argv[3], "sonnet");
   const codex = notesRunner({ agent: "codex" });

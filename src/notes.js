@@ -31,6 +31,11 @@ const SUMMARY_TIMEOUT_MS = 600_000; // the meeting notes read the whole transcri
  */
 export const DEFAULT_EFFORT = "low";
 
+// Replaces Claude Code's default coding-agent system prompt so --tools "" doesn't make the model
+// refuse because it has no file/shell tools, while --setting-sources "" skips user CLAUDE.md/hooks.
+const CLAUDE_SYSTEM_PROMPT =
+  "You take meeting notes from transcripts supplied on stdin and print the notes to stdout. Do not try to use tools or save files; follow the user prompt directly.";
+
 export const NOTE_AGENTS = [
   {
     id: "claude",
@@ -39,7 +44,22 @@ export const NOTE_AGENTS = [
     // Claude Code can't list its models; its aliases always mean the newest of each.
     defaultModel: "haiku",
     efforts: ["low", "medium", "high", "xhigh", "max"],
-    argv: (model, effort) => ["claude", "-p", "--model", model || "haiku", "--effort", effort || DEFAULT_EFFORT, "--tools", "", "--strict-mcp-config", "--no-session-persistence"],
+    argv: (model, effort) => [
+      "claude",
+      "-p",
+      "--model",
+      model || "haiku",
+      "--effort",
+      effort || DEFAULT_EFFORT,
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--no-session-persistence",
+      "--setting-sources",
+      "",
+      "--system-prompt",
+      CLAUDE_SYSTEM_PROMPT,
+    ],
   },
   {
     id: "codex",
