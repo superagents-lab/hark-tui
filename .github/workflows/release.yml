@@ -84,6 +84,10 @@ jobs:
 
       - run: npm run build:native
 
+      # Needs a Rust toolchain (the runner has one). The helper is a small C program linked
+      # against tinyasr's static library, which has no dependencies of its own.
+      - run: npm run build:tinyasr
+
       - run: npm test
 
       - name: Publish to npm

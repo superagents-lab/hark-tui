@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- TinyASR joins Apple, Cohere and Cohere Nano as a speech model: `--engine tinyasr`, or pick
+  TinyASR in the New recording dialog. It's a quantized Zipformer with one language pack per
+  language (31–38 MB, downloaded on first use, pinned by SHA-256), about 100 MB of memory and
+  ~110× real time. It streams on its own — the model commits words as it settles them and drafts
+  the rest, so the draft line and the transcript come from it, with each word's time — rather than
+  re-transcribing a clip the way Cohere does. On hark's 300-clip set it is close to Apple
+  (6.7% / 10.0% / 18.2% against 7.3% / 9.6% / 20.8%; Cohere 2.0: 4.3 / 7.8 / 12.8), and it takes
+  one language per recording.
+- The helper it needs is built by `npm run build:tinyasr` (a Rust toolchain, one static library,
+  no dependencies) and shipped as `native/hark-tinyasr`. `hark doctor` reports it and its model.
+- What a speech model needs, the languages it offers, how long it drains after a recording stops,
+  and what the header calls it are now the model's own answers (`FAMILIES` in `src/capture.js`)
+  instead of `if (engine === "cohere")` in eight places, so the next model is a row, not a hunt.
+
 ## 0.2.1 (2026-12-12)
 
 - hark runs on tui 0.5.0. The switch in the Notes dialog draws a track and knob (`━━●`).

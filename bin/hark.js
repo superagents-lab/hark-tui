@@ -4,9 +4,9 @@ import { readFileSync, existsSync, watchFile } from "node:fs";
 import { release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { engineInfo, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
+import { engineInfo, familyFor, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
 import { cohereSettings } from "../src/engines/cohere.js";
-import { findSpeech, installSpeech, modelDownloaded, SPEECH } from "../src/engines/local.js";
+import { findSpeech, installSpeech, SPEECH } from "../src/engines/local.js";
 import { sendControl } from "../src/control.js";
 import { NOTE_AGENTS, installed, notesRunner } from "../src/notes.js";
 import { installSkill, removeSkill, skillStatus } from "../src/skill.js";
@@ -80,10 +80,12 @@ Recording options (start, record):
   --locale <tag>      Language spoken in the meeting, e.g. en-US, zh-CN (default: the last one used, else en-US)
   --mic               Listen to the microphone instead of this Mac's audio
   --file <path>       Transcribe an audio file instead (start only; add --realtime to play it at speed)
-  --engine <name>     Speech model, all on this Mac: apple, cohere or cohere-nano (Cohere
-                      Transcribe 2 through speech.cpp: more accurate; speech.cpp installs from the
-                      New recording dialog or \`hark speech install\`, the model downloads on
-                      first use). Default: the one used last, as in the New recording dialog
+  --engine <name>     Speech model, all on this Mac: apple, cohere, cohere-nano or tinyasr
+                      (Cohere Transcribe 2 through speech.cpp: more accurate; speech.cpp installs
+                      from the New recording dialog or \`hark speech install\`, the model downloads
+                      on first use. TinyASR: a 31-38 MB language pack per language, light and
+                      quick, downloaded on first use). Default: the one used last, as in the New
+                      recording dialog
   --title <text>      Session title
   --theme dark|light  (start only)
 
@@ -427,13 +429,9 @@ function cmdDoctor() {
   } catch (err) {
     checks.push([false, "speech engine", err.message]);
   }
-  if (engineInfo(engine).engine === "cohere") {
-    const c = cohereSettings(config, process.env, { model: engineInfo(engine).model });
-    const speech = findSpeech(c.speech);
-    const model = `${c.model}${modelDownloaded(c.model) ? "" : " (downloads on first use)"}`;
-    if (speech && !existsSync(speech)) checks.push([false, "speech engine", `${engine}, but the speech you set (${speech}) isn't there`]);
-    else checks.push([Boolean(speech), "speech engine", speech ? `${engine}: ${model} with ${speech}` : `${engine}, but speech.cpp isn't installed. Run \`hark speech install\`, or pick ${engine} in the New recording dialog (n).`]);
-  } else checks.push([true, "speech engine", "apple. Pick another in the New recording dialog, or with --engine cohere | cohere-nano"]);
+  // Whether the engine can run here is the engine's own answer, as the rest of its behaviour is.
+  const [ready, message] = familyFor(engine).doctor(config, process.env, engine);
+  checks.push([ready, "speech engine", message]);
   const runner = notesRunner(config.notes);
   if (runner) {
     const bin = runner.argv[0];

@@ -248,6 +248,7 @@ recording uses the one picked last time, continuing one keeps its own, and the h
 | Apple (default) | good on clear English; misses names, jargon and mixed languages | nothing: it's built into macOS |
 | Cohere (Transcribe 2) | best, especially on Chinese and Chinese–English | [speech.cpp](https://github.com/nyosegawa/speech.cpp) (6.5 MB), a 2.3 GB download on first use |
 | Cohere Nano (Transcribe 2 Nano) | between the two | speech.cpp, a 0.5 GB download |
+| TinyASR | about Apple's; weaker than Cohere on Chinese and English, and only one language at a time | nothing to install, a 31–38 MB download per language |
 
 The dialog lists a model's download size until it's on this Mac. Without speech.cpp, Start in the
 dialog becomes **Install speech.cpp & Start**: it downloads speech.cpp's release for Apple silicon,
@@ -255,6 +256,15 @@ checks its SHA-256 against the one hark pins, unpacks it into `~/.hark/speech/`,
 recording. `hark speech install` does the same from the command line. Starting a Cohere recording
 any other way without it (`hark start`, `hark record`) is refused rather than recorded without a
 transcript.
+
+[TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) is a quantized Zipformer: one
+language pack per language, ~100 MB of memory, about 110× faster than real time, with punctuation
+and word times. Its pack downloads the first time you record in that language, into
+`~/.hark/tinyasr/models`, and its SHA-256 is checked against the one hark pins (Apache-2.0). On
+hark's own 300-clip set it lands close to Apple — 6.7% against Apple's 7.3% on FLEURS Chinese,
+10.0% against 9.6% on meeting Chinese, 18.2% against 20.8% on Chinese that mixes English — where
+Cohere 2.0 is at 4.3 / 7.8 / 12.8. It takes one language per recording and doesn't guess: a
+meeting that mixes two languages is better served by Cohere.
 
 [Cohere Transcribe 2](https://cohere.com/blog/transcribe-2) runs through
 [speech.cpp](https://github.com/nyosegawa/speech.cpp), on the GPU with Metal, with 8-bit weights:

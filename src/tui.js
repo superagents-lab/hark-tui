@@ -3,12 +3,10 @@
 // paste, Unicode widths, screen diffing); this file keeps hark's state and draws it with
 // `drawHark` from view.js.
 import { existsSync, unwatchFile, watchFile } from "node:fs";
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { matchesShortcut, runApp } from "tui";
 import { agentServer } from "tui/agent";
-import { cohereNeedsSpeech, engineInfo, engineItems, listLocales, resolveEngine, startCapture } from "./capture.js";
-import { installSpeech, SPEECH, speechDir } from "./engines/local.js";
+import { ENGINES, engineInfo, engineItems, engineNeeds, engineStopMs, listLocales, resolveEngine, startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
 import { installSkill, removeSkill, skillStatus } from "./skill.js";
 import { DEFAULT_EFFORT, NOTE_AGENTS, NOTE_LANGUAGES, NotesWorker, effortsFor, installed, listModels, notesRunner, testRunner } from "./notes.js";
@@ -280,21 +278,23 @@ export async function runTui(options = {}) {
 
   // The languages each engine supports, for the language list. Apple's come from the helper,
   // asked once in the background.
-  const locales = { apple: null };
-  listLocales({ env, engine: "apple" }).then((found) => {
-    locales.apple = found;
-    if (ui.modal?.kind === "record") {
-      ui.modal.languages = languageItems(ui.modal.locale, ui.modal.engine);
-      schedule();
-    }
-  }, () => {});
-  listLocales({ engine: "cohere" }).then((found) => (locales.cohere = found));
+  // Each family knows the languages it can transcribe; Apple's come from the helper, so they
+  // arrive later (and the dialog, if it's open, redraws when they do).
+  const locales = {};
+  for (const engine of new Set(ENGINES.map((e) => e.engine))) {
+    listLocales({ env, engine }).then((found) => {
+      locales[engine] = found;
+      if (ui.modal?.kind === "record") {
+        ui.modal.languages = languageItems(ui.modal.locale, ui.modal.engine);
+        schedule();
+      }
+    }, () => {});
+  }
 
   /** Throws when the speech model can't run here, so nothing is recorded without a transcript. */
   function requireRunner(engine) {
-    if (engineInfo(engine).engine === "cohere" && cohereNeedsSpeech(config, env)) {
-      throw new Error("Cohere needs speech.cpp: pick it in the New recording dialog (n) to install it, or run `hark speech install`.");
-    }
+    const blocked = engineNeeds(engine, config, env).find((need) => need.blocking);
+    if (blocked) throw new Error(blocked.hint);
   }
 
   /** Start a new session, or continue `continueId`. Throws if one is already recording. */
@@ -452,11 +452,13 @@ export async function runTui(options = {}) {
     r.stopping = new Promise((resolve) => (r.stopped = resolve));
     r.phase = "stopping";
     r.capture.stop();
-    // Cohere may still be transcribing the last utterances (or still loading its model).
+    // Some engines still have work after the audio stops: speech.cpp the last utterances (or the
+    // model it is still loading), TinyASR the sentence it heard.
+    const grace = engineStopMs(r.engine);
     r.killTimer = setTimeout(() => {
       r.capture.kill();
       setTimeout(() => endRecording(r), 2000).unref();
-    }, engineInfo(r.engine).engine === "cohere" ? 30_000 : 8000);
+    }, grace);
     schedule();
     return r.stopping;
   }
@@ -490,8 +492,6 @@ export async function runTui(options = {}) {
       languages: languageItems(locale, engine),
       languageOpen: false,
       installing: null,
-      // Where Start installs speech.cpp when a Cohere model needs it.
-      installNote: `Installs speech.cpp ${SPEECH.version} (${SPEECH.size}) to ${tildePath(speechDir(env), env)}.`,
       // Cancel (or esc) while speech.cpp installs stops the download.
       onDone: (choice) => (choice ? tryStart(choice) : modal.installing?.cancel()),
     };
@@ -500,15 +500,15 @@ export async function runTui(options = {}) {
   }
 
   /**
-   * "Install speech.cpp & Start" in the New recording dialog: install it, then start as picked.
-   * The dialog stays open meanwhile, showing how the download goes; Cancel stops it. If it
-   * fails, the dialog says why and nothing is recorded.
+   * "Install … & Start" in the New recording dialog: install what the picked model needs, then
+   * start as picked. The dialog stays open meanwhile, showing how the download goes; Cancel stops
+   * it. If it fails, the dialog says why and nothing is recorded.
    */
-  function installSpeechAndStart(choice) {
+  function installAndStart(choice, need) {
     const modal = ui.modal;
-    if (modal?.kind !== "record" || modal.installing) return;
+    if (modal?.kind !== "record" || modal.installing || !need?.start) return;
     Object.assign(modal, { installLine: "", installError: "", sourceOpen: false, engineOpen: false, languageOpen: false });
-    const job = installSpeech({
+    const job = need.start({
       env,
       onLine: (line) => {
         modal.installLine = line;
@@ -933,7 +933,7 @@ export async function runTui(options = {}) {
       schedule();
     },
     modalDone,
-    installSpeech: installSpeechAndStart,
+    install: installAndStart,
     testNotes,
     saveNotes,
     notesEfforts: effortItems,
@@ -1199,8 +1199,3 @@ export async function runTui(options = {}) {
   return exited;
 }
 
-/** A path with the home folder shown as ~. */
-function tildePath(path, env = process.env) {
-  const home = env.HOME || homedir();
-  return home && path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
-}

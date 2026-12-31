@@ -32,6 +32,7 @@
     "src",
     "lua",
     "native/hark-capture",
+    "native/hark-tinyasr",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -47,6 +48,7 @@
   },
   "scripts": {
     "build:native": "sh script/build-native.sh",
+    "build:tinyasr": "sh script/build-tinyasr.sh",
     "prepack": "sh script/build-native.sh",
     "test": "node --test tests/*.test.mjs"
   },

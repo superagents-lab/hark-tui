@@ -108,14 +108,14 @@ test("engines resolve from the flag, then HARK_ENGINE, then the config", () => {
 });
 
 /** A HARK_HOME and a speech.cpp model folder of a test's own: nothing installed or fetched. */
-const emptyEnv = (extra = {}) => ({ HARK_HOME: mkdtempSync(joinPath(tmpdir(), "hark-home-")), SPEECH_MODEL_DIR: mkdtempSync(joinPath(tmpdir(), "hark-models-")), ...extra });
+const emptyEnv = (extra = {}) => ({ HARK_HOME: mkdtempSync(joinPath(tmpdir(), "hark-home-")), SPEECH_MODEL_DIR: mkdtempSync(joinPath(tmpdir(), "hark-models-")), HARK_TINYASR: "/nonexistent/hark-tinyasr", ...extra });
 
 test("the speech model menu says when Cohere needs speech.cpp", () => {
   const env = emptyEnv();
   const labels = engineItems({}, env).map((e) => e.label);
   assert.equal(labels[0], "Apple");
   assert.match(labels[1], /needs speech\.cpp/);
-  assert.equal(engineItems({}, env)[1].needsSpeech, true);
+  assert.ok(engineItems({}, env)[1].needs.some((n) => n.note === "needs speech.cpp"));
   // A speech you set, or hark's own copy once it's installed.
   assert.doesNotMatch(engineItems({ cohere: { speech: "/x/speech" } }, env)[1].label, /needs speech/);
   mkdirSync(speechDir(env), { recursive: true });
@@ -407,12 +407,12 @@ test("startCapture with the Cohere engine reads audio from the helper's fd 3", a
 test("the model menu names a model's download until speech.cpp has fetched it", () => {
   const env = emptyEnv({ HARK_SPEECH: fakeSpeech });
   const labels = () => engineItems({}, env).map((e) => e.label);
-  assert.deepEqual(labels(), ["Apple", "Cohere · 2.3 GB download", "Cohere Nano · 0.5 GB download"]);
+  assert.deepEqual(labels(), ["Apple", "Cohere · 2.3 GB download", "Cohere Nano · 0.5 GB download", "TinyASR · needs the TinyASR helper"]);
   const pin = MODELS["cohere-transcribe-2.0-nano"];
   const dir = joinPath(env.SPEECH_MODEL_DIR, "sakasegawa--cohere-transcribe-2.0-nano-GGUF", pin.sha256);
   mkdirSync(dir, { recursive: true });
   writeFileSync(joinPath(dir, pin.file), "");
-  assert.deepEqual(labels(), ["Apple", "Cohere · 2.3 GB download", "Cohere Nano"]);
+  assert.deepEqual(labels(), ["Apple", "Cohere · 2.3 GB download", "Cohere Nano", "TinyASR · needs the TinyASR helper"]);
   // A model file you name is there or not; a catalog name hark doesn't know is left to speech.cpp.
   assert.equal(modelDownloaded("/nonexistent/m.gguf", env), false);
   assert.equal(modelDownloaded("parakeet-tdt-0.6b-v3", env), true);

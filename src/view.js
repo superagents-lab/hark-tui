@@ -2,6 +2,7 @@
 // panel), the footer's keys and the dialogs. No I/O: a view is a function of the state, so
 // tests draw any state at any size with tui's test app.
 import { Dialog, Input, Listbox, Select, Switch, createMarkdown, drawMeter, scrollIntoView, split, text, truncate, widthOf } from "tui";
+import { engineHeader } from "./capture.js";
 import { clock, duration, sanitize, wrap } from "./text.js";
 import { Buttons, Clickable, Pane, drawSpans, spansWidth } from "./ui.js";
 
@@ -53,7 +54,7 @@ function sourceName(source) {
 
 /** The speech model in the header: nothing for Apple's, the default. */
 function engineName(engine) {
-  return { cohere: " · Cohere", "cohere-nano": " · Cohere Nano" }[engine] || "";
+  return engineHeader(engine);
 }
 
 const hm = (ms) => clock(ms).slice(0, 5);
@@ -601,14 +602,15 @@ function drawRecordModal(frame, modal, ink, h) {
   const sourceRows = rowsOf(sources, modal.sourceOpen);
   const engineRows = rowsOf(engines, modal.engineOpen);
   const listRows = rowsOf(languages, modal.languageOpen);
-  // A model that needs speech.cpp: Start installs it first, and a line says so (or how it's going).
-  const needsSpeech = Boolean(engines.find((e) => e.value === modal.engine)?.needsSpeech);
+  // A model that is missing something hark can install: Start installs it first, and a line
+  // says so (or how it's going).
+  const need = engines.find((e) => e.value === modal.engine)?.needs?.find((n) => n.start);
   const status = modal.installing
-    ? [modal.installLine || "Installing speech.cpp…", ink.warn]
+    ? [modal.installLine || need?.installing || "Installing…", ink.warn]
     : modal.installError
       ? [modal.installError, ink.error]
-      : needsSpeech
-        ? [modal.installNote || "Installs speech.cpp.", ink.dim]
+      : need
+        ? [need.installNote || "", ink.dim]
         : null;
   // Inside the border: each field (and its list) and a gap after it, the status line and a gap,
   // then the buttons.
@@ -621,7 +623,7 @@ function drawRecordModal(frame, modal, ink, h) {
   const choice = { source: modal.source, locale: modal.locale, engine: modal.engine };
   const start = () => {
     if (modal.installing) return;
-    if (needsSpeech) h.installSpeech(choice);
+    if (need) h.install(choice, need);
     else h.modalDone(choice);
   };
   const closed = { sourceOpen: false, engineOpen: false, languageOpen: false };
@@ -666,7 +668,7 @@ function drawRecordModal(frame, modal, ink, h) {
         for (const line of statusLines) text(frame, box.x, y++, truncate(line, box.columns), status[1], box);
         y += 1;
       }
-      const buttons = [{ value: "ok", label: needsSpeech ? "Install speech.cpp & Start" : "Start", primary: true }, { value: "cancel", label: "Cancel" }];
+      const buttons = [{ value: "ok", label: need?.button || "Start", primary: true }, { value: "cancel", label: "Cancel" }];
       Buttons.Root(frame, {
         id: "dialog-buttons",
         label: "Buttons",

@@ -5,7 +5,10 @@ import { EventEmitter } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COHERE_LOCALES, cohereSettings, createCohereTranscriber } from "./engines/cohere.js";
-import { findSpeech, modelDownloaded, startWorker } from "./engines/local.js";
+import { findSpeech, installSpeech, modelDownloaded, SPEECH, speechDir, startWorker } from "./engines/local.js";
+import { createTinyasrTranscriber, TINYASR_LOCALES, tinyasrSettings } from "./engines/tinyasr.js";
+import { tildePath } from "./store.js";
+import { findWorker, installModel, modelInstalled, TINYASR, tinyasrMissing, tinyasrPack, startWorker as startTinyasrWorker } from "./engines/tinyasr-local.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -31,13 +34,15 @@ export function findCaptureBinary(env = process.env) {
 
 /**
  * The speech models a recording can use, all on this Mac: Apple's recognizer (built into macOS),
- * or Cohere Transcribe 2 through speech.cpp (more accurate, especially on Chinese and on speech
- * that mixes languages; the model downloads on first use).
+ * Cohere Transcribe 2 through speech.cpp (more accurate, especially on Chinese and on speech that
+ * mixes languages; the model downloads on first use), or TinyASR (a 30-38 MB language pack per
+ * language, quick and light, but weaker than Cohere on Chinese and English).
  */
 export const ENGINES = [
-  { value: "apple", label: "Apple", engine: "apple" },
-  { value: "cohere", label: "Cohere", engine: "cohere", model: "cohere-transcribe-2.0", size: "2.3 GB" },
-  { value: "cohere-nano", label: "Cohere Nano", engine: "cohere", model: "cohere-transcribe-2.0-nano", size: "0.5 GB" },
+  { value: "apple", label: "Apple", engine: "apple", header: "" },
+  { value: "cohere", label: "Cohere", engine: "cohere", model: "cohere-transcribe-2.0", size: "2.3 GB", header: " · Cohere" },
+  { value: "cohere-nano", label: "Cohere Nano", engine: "cohere", model: "cohere-transcribe-2.0-nano", size: "0.5 GB", header: " · Cohere Nano" },
+  { value: "tinyasr", label: "TinyASR", engine: "tinyasr", size: "31–38 MB", header: " · TinyASR" },
 ];
 
 export function engineInfo(value) {
@@ -56,25 +61,134 @@ export function cohereNeedsSpeech(config = {}, env = process.env) {
   return !findSpeech(cohereSettings(config, env).speech, env);
 }
 
+/** True when TinyASR can't run: hark's helper isn't built, and the settings name none. */
+export function tinyasrNeedsWorker(config = {}, env = process.env) {
+  const named = config.tinyasr?.worker;
+  // A named helper has to be there; HARK_TINYASR is checked with the other places hark looks.
+  if (named) return !existsSync(named);
+  return !findWorker(env);
+}
+
 /**
- * The engine menu, with what's missing to use each one: speech.cpp (`needsSpeech`, which the
- * dialog offers to install), or the model's download (its size) when it isn't on this Mac yet.
+ * What each engine family does, as data. An engine value picks a row of ENGINES, whose `engine`
+ * is one of these; every call site asks the family instead of testing the name, so a new family
+ * is a row plus an entry here, and nothing else.
+ *
+ * `needs` is what's missing before a recording can run: a `note` for the model menu, and either
+ * `blocking` (with the `hint` a recording says instead of starting) or a way to install it.
+ */
+export const FAMILIES = {
+  apple: {
+    // The helper finishes its last words quickly, and nothing is left to transcribe after it.
+    stopMs: 8_000,
+    startCapture: startAppleCapture,
+    // Apple's helper lists the languages it knows; there is nothing for hark to list here.
+    locales: () => null,
+    needs: () => [],
+    doctor: () => {
+      const others = ENGINES.filter((e) => e.value !== "apple").map((e) => e.value).join(" | ");
+      return [true, `apple. Pick another in the New recording dialog, or with --engine ${others}`];
+    },
+  },
+  cohere: {
+    // speech.cpp may still be transcribing the last utterances, or still loading its model.
+    stopMs: 30_000,
+    // The model is part of the engine value (cohere vs cohere-nano), so it comes from the row.
+    startCapture: (args) => startCohereCapture({ ...args, model: engineInfo(args.engine ?? "cohere").model }),
+    locales: () => ({ supported: COHERE_LOCALES, installed: COHERE_LOCALES }),
+    needs: (config, env, engine) => {
+      const needs = [];
+      if (cohereNeedsSpeech(config, env)) {
+        needs.push({
+          note: "needs speech.cpp",
+          blocking: true,
+          hint: "Cohere needs speech.cpp: pick it in the New recording dialog (n) to install it, or run `hark speech install`.",
+          start: ({ env: at, onLine }) => installSpeech({ env: at, onLine }),
+          button: "Install speech.cpp & Start",
+          installing: "Installing speech.cpp…",
+          installNote: `Installs speech.cpp ${SPEECH.version} (${SPEECH.size}) to ${tildePath(speechDir(env), env)}.`,
+        });
+      }
+      const c = cohereSettings(config, env, { model: engineInfo(engine).model });
+      if (!modelDownloaded(c.model || engineInfo(engine).model, env)) needs.push({ note: `${engineInfo(engine).size} download` });
+      return needs;
+    },
+    doctor: (config, env, engine) => {
+      const c = cohereSettings(config, env, { model: engineInfo(engine).model });
+      const speech = findSpeech(c.speech, env);
+      const model = `${c.model}${modelDownloaded(c.model, env) ? "" : " (downloads on first use)"}`;
+      if (speech && !existsSync(speech)) return [false, `${engine}, but the speech you set (${speech}) isn't there`];
+      if (!speech) return [false, `${engine}, but speech.cpp isn't installed. Run \`hark speech install\`, or pick ${engine} in the New recording dialog (n).`];
+      return [true, `${engine}: ${model} with ${speech}`];
+    },
+  },
+  tinyasr: {
+    // It still finishes the sentence it heard.
+    stopMs: 15_000,
+    startCapture: startTinyasrCapture,
+    // One pack serves several locales, so a language counts as installed once its pack is here.
+    locales: (env) => ({
+      supported: TINYASR_LOCALES,
+      installed: TINYASR_LOCALES.filter((tag) => {
+        const pack = tinyasrPack(tag);
+        return pack && modelInstalled(pack, env);
+      }),
+    }),
+    needs: (config, env) => {
+      if (tinyasrNeedsWorker(config, env)) {
+        return [{ note: "needs the TinyASR helper", blocking: true, hint: "TinyASR needs its helper: run `npm run build:tinyasr` in a source checkout, or set HARK_TINYASR to one." }];
+      }
+      return [];
+    },
+    doctor: (config, env, engine) => {
+      const helper = findWorker(env);
+      const locale = config.locale || "en-US";
+      const pack = tinyasrPack(locale);
+      const there = pack && modelInstalled(pack, env);
+      if (!helper) return [false, `${engine}, but hark's TinyASR helper isn't built. Run \`npm run build:tinyasr\`, or set HARK_TINYASR to one.`];
+      if (!pack) return [true, `${engine} with ${helper}, which doesn't know ${locale}`];
+      return [true, `${engine}: the ${locale} model${there ? "" : " (downloads on first use)"} with ${helper}`];
+    },
+  },
+};
+
+/** The family that runs an engine value: an engine hark doesn't know is Apple, as engineInfo has it. */
+export function familyFor(engine) {
+  return FAMILIES[engineInfo(engine).engine] ?? FAMILIES.apple;
+}
+
+/** What an engine still needs before it can transcribe here. */
+export function engineNeeds(engine, config = {}, env = process.env) {
+  return familyFor(engine).needs(config, env, engine);
+}
+
+/** How long to wait for the engine to finish after a recording stops. */
+export function engineStopMs(engine) {
+  return familyFor(engine).stopMs;
+}
+
+/** What the header shows for an engine: "" for Apple's, " · Cohere Nano" for the small one. */
+export function engineHeader(engine) {
+  return engineInfo(engine).header ?? "";
+}
+
+/**
+ * The engine menu: each row's label carries what's missing, and `needs` is what the dialog reads
+ * to offer an install.
  */
 export function engineItems(config = {}, env = process.env) {
-  const c = cohereSettings(config, env);
-  const needsSpeech = cohereNeedsSpeech(config, env);
   return ENGINES.map((e) => {
-    if (e.engine !== "cohere") return { value: e.value, label: e.label };
-    const notes = [];
-    if (needsSpeech) notes.push("needs speech.cpp");
-    if (!modelDownloaded(c.model || e.model, env)) notes.push(`${e.size} download`);
-    return { value: e.value, label: notes.length ? `${e.label} · ${notes.join(", ")}` : e.label, needsSpeech };
+    const needs = engineNeeds(e.value, config, env);
+    const label = needs.length ? `${e.label} · ${needs.map((n) => n.note).join(", ")}` : e.label;
+    return { value: e.value, label, needs };
   });
 }
 
-/** The languages the helper can transcribe, and those whose speech model is already on this Mac. */
+/** The languages an engine can transcribe, and those whose model is already on this Mac. */
 export function listLocales({ env = process.env, binary = findCaptureBinary(env), timeoutMs = 30_000, engine = "apple" } = {}) {
-  if (engineInfo(engine).engine === "cohere") return Promise.resolve({ supported: COHERE_LOCALES, installed: COHERE_LOCALES });
+  const fixed = familyFor(engine).locales(env);
+  if (fixed) return Promise.resolve(fixed);
+  if (!binary) return Promise.reject(new Error("the hark-capture helper is missing"));
   if (!binary) return Promise.reject(new Error("the hark-capture helper is missing"));
   return new Promise((resolvePromise, reject) => {
     const child = spawn(binary, ["locales"], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -125,12 +239,15 @@ export function splitEvents(buffer) {
 }
 
 /**
- * Start capturing. Emits "event" for every helper event and "exit" with the exit code.
- * Returns { emitter, pause(), resume(), stop() }.
+ * Start capturing with the engine picked. Emits "event" for every helper event and "exit" with
+ * the exit code. Returns { emitter, pause(), resume(), stop() }.
  */
-export function startCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env), engine = "apple", config = {}, backend } = {}) {
-  const info = engineInfo(engine);
-  if (info.engine === "cohere") return startCohereCapture({ locale, source, file, realtime, env, binary, config, model: info.model, backend });
+export function startCapture(args = {}) {
+  return familyFor(args.engine ?? "apple").startCapture(args);
+}
+
+/** Apple's recognizer: the helper does the transcribing, and hark only reads its lines. */
+function startAppleCapture({ locale, source = "system", file = null, realtime = false, env = process.env, binary = findCaptureBinary(env), engine = "apple", config = {}, backend } = {}) {
   const emitter = new EventEmitter();
   if (!binary) {
     queueMicrotask(() => {
@@ -252,6 +369,147 @@ function startCohereCapture({ locale, source, file, realtime, env, binary, confi
     stop: () => send("stop"),
     kill: () => {
       worker.kill?.();
+      child.kill("SIGKILL");
+    },
+  };
+}
+
+/**
+ * TinyASR: hark-capture streams the raw audio (as for Cohere), and hark's own helper — the model
+ * itself — turns it into words, on this Mac. The language pack downloads the first time it's
+ * needed; until then the audio waits, draft line included, as it does for Cohere.
+ */
+function startTinyasrCapture({ locale, source = "system", file = null, realtime = false, env, binary, config = {} }) {
+  const emitter = new EventEmitter();
+  const settings = tinyasrSettings(config, env);
+  const pack = tinyasrPack(locale);
+  const report = (event) => emitter.emit("event", event);
+
+  if (!pack) {
+    queueMicrotask(() => {
+      report({ type: "error", code: "unsupported_locale", message: `TinyASR doesn't know the language of "${locale}".` });
+      emitter.emit("exit", 1);
+    });
+    return { emitter, pause() {}, resume() {}, stop() {}, kill() {} };
+  }
+  if (binary == null && !findCaptureBinary(env)) {
+    queueMicrotask(() => {
+      report({ type: "error", code: "missing_helper", message: "The hark-capture helper is missing. Reinstall hark-tui, or run `npm run build:native` in a source checkout." });
+      emitter.emit("exit", 1);
+    });
+    return { emitter, pause() {}, resume() {}, stop() {}, kill() {} };
+  }
+
+  let transcriber = null;
+  let worker = null;
+  let child = null;
+  let exited = false;
+  let dead = false;
+  // Audio that arrives while the model is still being fetched, waiting for the helper.
+  const waiting = [];
+
+  const fail = (message, code = "local_model") => {
+    dead = true;
+    report({ type: "error", code, message });
+  };
+
+  const begin = () => {
+    const workerPath = settings.worker || findWorker(env);
+    if (!workerPath) {
+      fail("The TinyASR helper is missing. Run `npm run build:tinyasr` in a source checkout.", "missing_worker");
+      return false;
+    }
+    try {
+      worker = startTinyasrWorker({ locale, env, worker: workerPath, threads: settings.threads });
+    } catch (err) {
+      fail(err.message, "local_model");
+      return false;
+    }
+    transcriber = createTinyasrTranscriber({ locale, settings, backend: worker });
+    transcriber.emitter.on("event", (event) => emitter.emit("event", event));
+    transcriber.setStatus("Loading the TinyASR model…");
+    for (const chunk of waiting.splice(0)) transcriber.push(chunk);
+    return true;
+  };
+
+  // Fetch what's missing (the voice detector, then this language's pack), showing progress on
+  // the draft line and in the header's download badge.
+  const missing = tinyasrMissing(locale, env);
+  if (missing.length) {
+    (async () => {
+      try {
+        for (const spec of missing) {
+          let last = "";
+          const job = installModel(spec, {
+            env,
+            onLine: (line) => {
+              last = line;
+              const percent = Number((line.match(/(\d+)%$/) || [])[1]);
+              if (Number.isFinite(percent)) report({ type: "status", state: "downloading", percent });
+              report({ type: "draft", text: line, final: 0 });
+            },
+          });
+          await job.done;
+          if (last) report({ type: "draft", text: "", final: 0 });
+        }
+        begin();
+      } catch (err) {
+        fail(err.message);
+      }
+    })();
+  } else begin();
+
+  const args = file ? ["file", file, ...(realtime ? ["--realtime"] : [])] : ["listen", "--source", source];
+  if (locale) args.push("--locale", locale);
+  args.push("--engine", "raw");
+  child = spawn(binary ?? findCaptureBinary(env), args, { stdio: ["pipe", "pipe", "pipe", "pipe"], env });
+  let buffer = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    const [events, rest] = splitEvents(buffer + chunk);
+    buffer = rest;
+    for (const event of events) {
+      if (event.type === "status" && event.state === "listening") Object.assign(event, { model: "tinyasr", language: transcriber?.language || pack.lang });
+      if (event.type === "status" && event.state === "stopped") continue;
+      emitter.emit("event", event);
+    }
+  });
+  child.stdio[3].on("data", (chunk) => {
+    if (transcriber) transcriber.push(chunk);
+    else if (!dead) waiting.push(chunk);
+  });
+  child.stdio[3].on("error", () => {});
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4000)));
+  child.on("error", (err) => {
+    report({ type: "error", code: "spawn_failed", message: `Could not start hark-capture: ${err.message}` });
+  });
+  child.on("close", (code, signal) => {
+    if (exited) return;
+    exited = true;
+    const done = transcriber ? transcriber.end() : Promise.resolve({ lines: 0 });
+    done.then((stats) => {
+      worker?.close?.();
+      emitter.emit("event", { type: "status", state: "stopped", segments: stats.lines });
+      emitter.emit("exit", code ?? (signal ? 1 : 0), stderr);
+    });
+  });
+  child.stdin.on("error", () => {});
+  const send = (line) => {
+    if (child.stdin.writable) child.stdin.write(line + "\n");
+  };
+  return {
+    emitter,
+    pid: child.pid,
+    get transcriber() {
+      return transcriber;
+    },
+    pause: () => send("pause"),
+    resume: () => send("resume"),
+    stop: () => send("stop"),
+    kill: () => {
+      worker?.kill?.();
       child.kill("SIGKILL");
     },
   };

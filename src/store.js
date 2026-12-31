@@ -5,6 +5,8 @@
 //     current.json                { sessionId, pid } while a session is recording
 //     hark.sock                   control socket of the open hark TUI (see control.js)
 //     trash/<id>/                 deleted sessions, kept until you empty the folder
+//     speech/<version>/           speech.cpp, when a Cohere model is picked (see engines/local.js)
+//     tinyasr/models/             TinyASR language packs, one .tzf per language (engines/tinyasr-local.js)
 //     sessions/<id>/
 //       meta.json                 { id, title, locale, source, startedAt, endedAt,
 //                                   runs: [{ startedAt, endedAt, pausedMs, pausedAt }] }
@@ -32,6 +34,12 @@ import { rulesFor, segmentLines, SEGMENTATION } from "./segments.js";
 
 export function harkHome(env = process.env) {
   return env.HARK_HOME || join(homedir(), ".hark");
+}
+
+/** A path with the home folder shown as ~, for text hark shows about files. */
+export function tildePath(path, env = process.env) {
+  const home = env.HOME || homedir();
+  return home && path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
 }
 
 export function sessionsDir(env = process.env) {
