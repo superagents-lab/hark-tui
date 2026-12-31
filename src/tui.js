@@ -34,6 +34,7 @@ import {
   replyLanguage,
   saveConfig,
 } from "./store.js";
+import { applyCaptureEvent } from "./recording.js";
 import { rulesFor, segmentLines } from "./segments.js";
 import { palette } from "./theme.js";
 import { drawHark } from "./view.js";
@@ -92,7 +93,6 @@ function elapsedMs(r, now = Date.now()) {
   return r.priorMs + Math.max(0, now - r.startedAt - r.pausedMs - pausing);
 }
 
-const RECORDING_PHASES = new Set(["preparing", "downloading", "starting", "listening", "paused", "stopping"]);
 
 /** MCP agent bridge (`hark mcp`): lets AI agents inspect (`snapshot`) and drive (`act`) a running hark. */
 export const harkAgent = () => agentServer({ name: "hark", allow: () => true });
@@ -292,8 +292,8 @@ export async function runTui(options = {}) {
   }
 
   /** Throws when the speech model can't run here, so nothing is recorded without a transcript. */
-  function requireRunner(engine) {
-    const blocked = engineNeeds(engine, config, env).find((need) => need.blocking);
+  function requireRunner(engine, locale) {
+    const blocked = engineNeeds(engine, config, env, locale).find((need) => need.blocking);
     if (blocked) throw new Error(blocked.hint);
   }
 
@@ -310,14 +310,14 @@ export async function runTui(options = {}) {
       source = file ? "file" : source || (meta.source === "mic" ? "mic" : "system");
       // More of the same meeting: the same speech model, unless one was asked for.
       engine = engine || askedEngine || meta.engine || "apple";
-      requireRunner(engine);
+      requireRunner(engine, locale);
       // A file read into an earlier session (hark start --continue <id> --file …) is its source.
       if (file) source = "file";
     } else {
       locale = locale || defaultLocale();
       source = file ? "file" : source || "system";
       engine = engine || defaultEngine();
-      requireRunner(engine);
+      requireRunner(engine, locale);
       writer = createSession({ title: title || (file ? basename(file) : ""), locale, source, engine }, env);
     }
     setCurrent(writer.id, env);
@@ -355,37 +355,32 @@ export async function runTui(options = {}) {
 
   function onCaptureEvent(r, event) {
     if (rec !== r) return;
-    switch (event.type) {
-      case "status":
-        if (event.state === "downloading") {
-          r.phase = "downloading";
-          r.downloadPercent = event.percent ?? r.downloadPercent;
-        } else if (event.state === "listening") {
-          if (event.startedAt && !r.startedAt) {
-            r.startedAt = event.startedAt;
-            r.writer.markStarted(event.startedAt);
-          }
-          if (event.locale) r.locale = event.locale;
-          if (r.pausedAt) {
-            const now = Date.now();
-            r.pausedMs += now - r.pausedAt;
-            r.pausedAt = null;
-            r.writer.markResumed(now);
-          }
-          if (r.phase !== "stopping") r.phase = "listening";
-        } else if (event.state === "paused") {
-          if (!r.pausedAt) {
-            r.pausedAt = Date.now();
-            r.writer.markPaused(r.pausedAt);
-          }
-          if (r.phase !== "stopping") r.phase = "paused";
-        } else if (["starting", "preparing"].includes(event.state) && r.phase !== "stopping") {
-          r.phase = event.state;
-        }
+    const { patch, effects } = applyCaptureEvent(r, event);
+    Object.assign(r, patch);
+    for (const effect of effects) applyEffect(r, effect);
+    schedule();
+  }
+
+  /** The things the reducer can't do: the files, the view, the notes, the draft timer. */
+  function applyEffect(r, effect) {
+    switch (effect.kind) {
+      case "started":
+        r.writer.markStarted(effect.at);
         break;
+      case "paused":
+        r.writer.markPaused(effect.at);
+        break;
+      case "resumed":
+        r.writer.markResumed(effect.at);
+        break;
+      case "line": {
+        const line = r.writer.appendFinal({ text: effect.event.text, startMs: effect.event.startMs, endMs: effect.event.endMs });
+        if (line && viewing?.id === r.id) viewing.lines.push(line);
+        if (notes?.sessionId === r.id) notes.kick();
+        break;
+      }
       case "draft":
-        r.draft = event.text || "";
-        r.draftFinal = event.final || 0;
+        // One write per half second, however many drafts arrive in it.
         if (!r.draftTimer) {
           r.draftTimer = setTimeout(() => {
             r.draftTimer = null;
@@ -393,25 +388,9 @@ export async function runTui(options = {}) {
           }, 500);
         }
         break;
-      case "final": {
-        const line = r.writer.appendFinal({ text: event.text, startMs: event.startMs, endMs: event.endMs });
-        if (line && viewing?.id === r.id) viewing.lines.push(line);
-        r.draft = "";
-        r.draftFinal = 0;
-        if (notes?.sessionId === r.id) notes.kick();
-        break;
-      }
-      case "level":
-        r.levelDb = event.db;
-        break;
-      case "error":
-        r.phase = "error";
-        r.error = event.message || "Capture failed.";
-        break;
       default:
         break;
     }
-    schedule();
   }
 
   function onCaptureExit(r, code, stderr) {
@@ -486,7 +465,7 @@ export async function runTui(options = {}) {
       source: "system",
       sourceOpen: false,
       engine,
-      engines: engineItems(config, env),
+      engines: engineItems(config, env, locale),
       engineOpen: false,
       locale,
       languages: languageItems(locale, engine),
@@ -520,7 +499,7 @@ export async function runTui(options = {}) {
     job.done.then(
       () => {
         modal.installing = null;
-        modal.engines = engineItems(config, env);
+        modal.engines = engineItems(config, env, modal.locale);
         if (ui.modal === modal) modalDone(choice);
       },
       (err) => {
@@ -890,8 +869,12 @@ export async function runTui(options = {}) {
         } else if ("model" in patch || "other" in patch || "effort" in patch) m.result = null;
       } else if (ui.modal) {
         Object.assign(ui.modal, patch);
-        // Another speech model may know other languages.
-        if (patch.engine && ui.modal.kind === "record") ui.modal.languages = languageItems(ui.modal.locale, patch.engine);
+        // Another speech model may know other languages, and another language may need another
+        // model downloaded, so the list of what's missing is worked out again for either.
+        if (ui.modal.kind === "record" && (patch.engine || patch.locale)) {
+          ui.modal.languages = languageItems(ui.modal.locale, ui.modal.engine);
+          ui.modal.engines = engineItems(config, env, ui.modal.locale);
+        }
       }
       schedule();
     },

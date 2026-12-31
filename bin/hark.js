@@ -4,9 +4,10 @@ import { readFileSync, existsSync, watchFile } from "node:fs";
 import { release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { engineInfo, familyFor, findCaptureBinary, platformProblem, resolveEngine } from "../src/capture.js";
+import { engineInfo, familyFor, findCaptureBinary, installModels, platformProblem, resolveEngine } from "../src/capture.js";
 import { cohereSettings } from "../src/engines/cohere.js";
 import { findSpeech, installSpeech, SPEECH } from "../src/engines/local.js";
+import { modelPath, tinyasrMissing, tinyasrPack } from "../src/engines/tinyasr-local.js";
 import { sendControl } from "../src/control.js";
 import { NOTE_AGENTS, installed, notesRunner } from "../src/notes.js";
 import { installSkill, removeSkill, skillStatus } from "../src/skill.js";
@@ -73,6 +74,7 @@ Setup:
   hark locales                       Languages speech recognition supports here
   hark doctor                        Check macOS, the capture helper, and the speech model
   hark speech install                Install speech.cpp, which runs the Cohere models
+  hark tinyasr install <locale>      Download the TinyASR model a language needs (e.g. zh-CN)
   hark skill install | remove        Teach your agents (Claude Code, Codex, Pi) to read meetings with hark
   hark rex install | uninstall       Add or remove hark actions in Rex's command palette
 
@@ -84,8 +86,8 @@ Recording options (start, record):
                       (Cohere Transcribe 2 through speech.cpp: more accurate; speech.cpp installs
                       from the New recording dialog or \`hark speech install\`, the model downloads
                       on first use. TinyASR: a 31-38 MB language pack per language, light and
-                      quick, downloaded on first use). Default: the one used last, as in the New
-                      recording dialog
+                      quick, which the New recording dialog or hark tinyasr install fetches).
+                      Default: the one used last, as in the New recording dialog
   --title <text>      Session title
   --theme dark|light  (start only)
 
@@ -451,6 +453,22 @@ function cmdDoctor() {
   process.exitCode = checks.every(([ok]) => ok) ? 0 : 1;
 }
 
+/** `hark tinyasr install <locale>`: fetch the model that language needs, and say where it went. */
+async function cmdTinyasrInstall(locale) {
+  if (!locale) fail("usage: hark tinyasr install <locale>   (e.g. zh-CN, en-US)");
+  const pack = tinyasrPack(locale);
+  if (!pack) fail(`TinyASR doesn't know the language of "${locale}".`);
+  const missing = tinyasrMissing(locale);
+  if (!missing.length) return console.log(`The ${locale} model is already here: ${modelPath(pack)}`);
+  let last = "";
+  const paths = await installModels(missing, {
+    onLine: (line) => {
+      if (line !== last) console.error((last = line));
+    },
+  }).done;
+  console.log(`Installed the ${locale} model: ${paths.at(-1)}`);
+}
+
 async function cmdSpeechInstall() {
   const configured = cohereSettings(loadConfig()).speech;
   if (configured) return console.log(`hark runs the speech you set (${configured}): there's nothing to install.`);
@@ -547,6 +565,9 @@ async function main() {
     case "speech":
       if (args._[1] !== "install") fail("usage: hark speech install");
       return cmdSpeechInstall();
+    case "tinyasr":
+      if (args._[1] !== "install") fail("usage: hark tinyasr install <locale>");
+      return cmdTinyasrInstall(args._[2]);
     case "mcp": {
       const { harkAgent } = await import("../src/tui.js");
       if (!harkAgent().serve()) fail("usage: hark mcp");

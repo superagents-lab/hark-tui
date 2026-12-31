@@ -4,7 +4,7 @@
 
 - TinyASR joins Apple, Cohere and Cohere Nano as a speech model: `--engine tinyasr`, or pick
   TinyASR in the New recording dialog. It's a quantized Zipformer with one language pack per
-  language (31–38 MB, downloaded on first use, pinned by SHA-256), about 100 MB of memory and
+  language (31–38 MB, fetched by the dialog or `hark tinyasr install`, pinned by SHA-256), about 100 MB of memory and
   ~110× real time. It streams on its own — the model commits words as it settles them and drafts
   the rest, so the draft line and the transcript come from it, with each word's time — rather than
   re-transcribing a clip the way Cohere does. On hark's 300-clip set it is close to Apple

@@ -8,7 +8,7 @@ import { COHERE_LOCALES, cohereSettings, createCohereTranscriber } from "./engin
 import { findSpeech, installSpeech, modelDownloaded, SPEECH, speechDir, startWorker } from "./engines/local.js";
 import { createTinyasrTranscriber, TINYASR_LOCALES, tinyasrSettings } from "./engines/tinyasr.js";
 import { tildePath } from "./store.js";
-import { findWorker, installModel, modelInstalled, TINYASR, tinyasrMissing, tinyasrPack, startWorker as startTinyasrWorker } from "./engines/tinyasr-local.js";
+import { findWorker, installModel, modelInstalled, modelPath, TINYASR, tinyasrDir, tinyasrMissing, tinyasrPack, startWorker as startTinyasrWorker } from "./engines/tinyasr-local.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -59,6 +59,36 @@ export function resolveEngine(requested, config = {}, env = process.env) {
 /** True when the Cohere models can't run: speech.cpp isn't installed, and no `speech` is set. */
 export function cohereNeedsSpeech(config = {}, env = process.env) {
   return !findSpeech(cohereSettings(config, env).speech, env);
+}
+
+/**
+ * Fetches what a TinyASR recording needs (the voice detector, then the language pack), reporting
+ * the lines as they come. Cancelling stops the one in flight and leaves nothing behind.
+ */
+export function installModels(specs, { env = process.env, onLine = () => {} } = {}) {
+  let canceled = false;
+  let current = null;
+  const done = (async () => {
+    for (const spec of specs) {
+      if (canceled) throw new Error("Canceled");
+      current = installModel(spec, { env, onLine });
+      await current.done;
+    }
+    return specs.map((spec) => modelPath(spec, env));
+  })().then(
+    (paths) => paths,
+    (err) => {
+      throw canceled ? new Error("Canceled the TinyASR download.") : err;
+    },
+  );
+  done.catch(() => {});
+  return {
+    done,
+    cancel() {
+      canceled = true;
+      current?.cancel();
+    },
+  };
 }
 
 /** True when TinyASR can't run: hark's helper isn't built, and the settings name none. */
@@ -134,11 +164,29 @@ export const FAMILIES = {
         return pack && modelInstalled(pack, env);
       }),
     }),
-    needs: (config, env) => {
+    needs: (config, env, engine, locale) => {
       if (tinyasrNeedsWorker(config, env)) {
         return [{ note: "needs the TinyASR helper", blocking: true, hint: "TinyASR needs its helper: run `npm run build:tinyasr` in a source checkout, or set HARK_TINYASR to one." }];
       }
-      return [];
+      // Before a language is picked, there is nothing to say about the model.
+      if (!locale) return [];
+      const pack = tinyasrPack(locale);
+      if (!pack) {
+        const which = locale;
+        return [{ note: `doesn't know ${which}`, blocking: true, hint: `TinyASR doesn't know the language of "${locale}". Pick another language, or another speech model.` }];
+      }
+      const missing = tinyasrMissing(locale, env);
+      if (!missing.length) return [];
+      const size = missing.map((m) => m.size).join(" + ");
+      return [{
+        note: `${size} download`,
+        blocking: true,
+        hint: `TinyASR hasn't downloaded the ${locale} model yet: pick TinyASR in the New recording dialog (n) to download it, or run \`hark tinyasr install ${locale}\`.`,
+        start: ({ env: at, onLine }) => installModels(missing, { env: at, onLine }),
+        button: "Download the model & Start",
+        installNote: `Downloads ${missing.map((m) => m.kind).join(" and ")} (${size}) to ${tildePath(tinyasrDir(env), env)}.`,
+        installing: "Downloading the TinyASR model…",
+      }];
     },
     doctor: (config, env, engine) => {
       const helper = findWorker(env);
@@ -158,8 +206,8 @@ export function familyFor(engine) {
 }
 
 /** What an engine still needs before it can transcribe here. */
-export function engineNeeds(engine, config = {}, env = process.env) {
-  return familyFor(engine).needs(config, env, engine);
+export function engineNeeds(engine, config = {}, env = process.env, locale = "") {
+  return familyFor(engine).needs(config, env, engine, locale);
 }
 
 /** How long to wait for the engine to finish after a recording stops. */
@@ -176,9 +224,9 @@ export function engineHeader(engine) {
  * The engine menu: each row's label carries what's missing, and `needs` is what the dialog reads
  * to offer an install.
  */
-export function engineItems(config = {}, env = process.env) {
+export function engineItems(config = {}, env = process.env, locale = "") {
   return ENGINES.map((e) => {
-    const needs = engineNeeds(e.value, config, env);
+    const needs = engineNeeds(e.value, config, env, locale);
     const label = needs.length ? `${e.label} · ${needs.map((n) => n.note).join(", ")}` : e.label;
     return { value: e.value, label, needs };
   });
@@ -376,93 +424,41 @@ function startCohereCapture({ locale, source, file, realtime, env, binary, confi
 
 /**
  * TinyASR: hark-capture streams the raw audio (as for Cohere), and hark's own helper — the model
- * itself — turns it into words, on this Mac. The language pack downloads the first time it's
- * needed; until then the audio waits, draft line included, as it does for Cohere.
+ * itself — turns it into words, on this Mac. The model must be here already: `needs` says when it
+ * isn't, and the dialog (or `hark tinyasr install`) fetches it, so a recording never begins
+ * without one and no audio waits on a download.
  */
 function startTinyasrCapture({ locale, source = "system", file = null, realtime = false, env, binary, config = {} }) {
   const emitter = new EventEmitter();
   const settings = tinyasrSettings(config, env);
   const pack = tinyasrPack(locale);
-  const report = (event) => emitter.emit("event", event);
 
-  if (!pack) {
+  const refuse = (code, message) => {
     queueMicrotask(() => {
-      report({ type: "error", code: "unsupported_locale", message: `TinyASR doesn't know the language of "${locale}".` });
+      emitter.emit("event", { type: "error", code, message });
       emitter.emit("exit", 1);
     });
     return { emitter, pause() {}, resume() {}, stop() {}, kill() {} };
-  }
-  if (binary == null && !findCaptureBinary(env)) {
-    queueMicrotask(() => {
-      report({ type: "error", code: "missing_helper", message: "The hark-capture helper is missing. Reinstall hark-tui, or run `npm run build:native` in a source checkout." });
-      emitter.emit("exit", 1);
-    });
-    return { emitter, pause() {}, resume() {}, stop() {}, kill() {} };
-  }
-
-  let transcriber = null;
-  let worker = null;
-  let child = null;
-  let exited = false;
-  let dead = false;
-  // Audio that arrives while the model is still being fetched, waiting for the helper.
-  const waiting = [];
-
-  const fail = (message, code = "local_model") => {
-    dead = true;
-    report({ type: "error", code, message });
   };
 
-  const begin = () => {
-    const workerPath = settings.worker || findWorker(env);
-    if (!workerPath) {
-      fail("The TinyASR helper is missing. Run `npm run build:tinyasr` in a source checkout.", "missing_worker");
-      return false;
-    }
-    try {
-      worker = startTinyasrWorker({ locale, env, worker: workerPath, threads: settings.threads });
-    } catch (err) {
-      fail(err.message, "local_model");
-      return false;
-    }
-    transcriber = createTinyasrTranscriber({ locale, settings, backend: worker });
-    transcriber.emitter.on("event", (event) => emitter.emit("event", event));
-    transcriber.setStatus("Loading the TinyASR model…");
-    for (const chunk of waiting.splice(0)) transcriber.push(chunk);
-    return true;
-  };
+  if (!pack) return refuse("unsupported_locale", `TinyASR doesn't know the language of "${locale}".`);
+  if (binary == null && !findCaptureBinary(env)) return refuse("missing_helper", "The hark-capture helper is missing. Reinstall hark-tui, or run `npm run build:native` in a source checkout.");
+  const worker = settings.worker || findWorker(env);
+  if (!worker) return refuse("missing_worker", "The TinyASR helper is missing. Run `npm run build:tinyasr` in a source checkout.");
+  if (tinyasrMissing(locale, env).length) {
+    return refuse("local_model", `The ${locale} model isn't on this Mac yet: pick TinyASR in the New recording dialog (n), or run \`hark tinyasr install ${locale}\`.`);
+  }
 
-  // Fetch what's missing (the voice detector, then this language's pack), showing progress on
-  // the draft line and in the header's download badge.
-  const missing = tinyasrMissing(locale, env);
-  if (missing.length) {
-    (async () => {
-      try {
-        for (const spec of missing) {
-          let last = "";
-          const job = installModel(spec, {
-            env,
-            onLine: (line) => {
-              last = line;
-              const percent = Number((line.match(/(\d+)%$/) || [])[1]);
-              if (Number.isFinite(percent)) report({ type: "status", state: "downloading", percent });
-              report({ type: "draft", text: line, final: 0 });
-            },
-          });
-          await job.done;
-          if (last) report({ type: "draft", text: "", final: 0 });
-        }
-        begin();
-      } catch (err) {
-        fail(err.message);
-      }
-    })();
-  } else begin();
+  const backend = startTinyasrWorker({ locale, env, worker, threads: settings.threads });
+  const transcriber = createTinyasrTranscriber({ locale, settings, backend });
+  transcriber.emitter.on("event", (event) => emitter.emit("event", event));
+  transcriber.setStatus("Loading the TinyASR model…");
 
   const args = file ? ["file", file, ...(realtime ? ["--realtime"] : [])] : ["listen", "--source", source];
   if (locale) args.push("--locale", locale);
   args.push("--engine", "raw");
-  child = spawn(binary ?? findCaptureBinary(env), args, { stdio: ["pipe", "pipe", "pipe", "pipe"], env });
+  const child = spawn(binary ?? findCaptureBinary(env), args, { stdio: ["pipe", "pipe", "pipe", "pipe"], env });
+  let exited = false;
   let buffer = "";
   let stderr = "";
   child.stdout.setEncoding("utf8");
@@ -475,10 +471,7 @@ function startTinyasrCapture({ locale, source = "system", file = null, realtime 
       emitter.emit("event", event);
     }
   });
-  child.stdio[3].on("data", (chunk) => {
-    if (transcriber) transcriber.push(chunk);
-    else if (!dead) waiting.push(chunk);
-  });
+  child.stdio[3].on("data", (chunk) => transcriber.push(chunk));
   child.stdio[3].on("error", () => {});
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4000)));
@@ -488,9 +481,8 @@ function startTinyasrCapture({ locale, source = "system", file = null, realtime 
   child.on("close", (code, signal) => {
     if (exited) return;
     exited = true;
-    const done = transcriber ? transcriber.end() : Promise.resolve({ lines: 0 });
-    done.then((stats) => {
-      worker?.close?.();
+    transcriber.end().then((stats) => {
+      backend.close();
       emitter.emit("event", { type: "status", state: "stopped", segments: stats.lines });
       emitter.emit("exit", code ?? (signal ? 1 : 0), stderr);
     });
@@ -502,14 +494,12 @@ function startTinyasrCapture({ locale, source = "system", file = null, realtime 
   return {
     emitter,
     pid: child.pid,
-    get transcriber() {
-      return transcriber;
-    },
+    transcriber,
     pause: () => send("pause"),
     resume: () => send("resume"),
     stop: () => send("stop"),
     kill: () => {
-      worker?.kill?.();
+      backend.kill();
       child.kill("SIGKILL");
     },
   };

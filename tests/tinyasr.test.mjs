@@ -206,3 +206,36 @@ test("the settings come from config.tinyasr, and the environment overrides them"
   assert.ok(existsSync(modelPath(TINYASR.vad, e)));
   assert.ok(!existsSync(joinPath(tinyasrDir(e), "ja.tzf")));
 });
+
+test("a recording refuses to start when the language's model isn't here", async () => {
+  // No pack on this Mac: hark says so and records nothing, rather than buffering audio behind a
+  // download (a file is read in milliseconds, so that lost everything).
+  const cap = startCapture({ engine: "tinyasr", locale: "zh-CN", binary: fakeRaw, env: env({ packs: false }) });
+  const events = [];
+  cap.emitter.on("event", (e) => events.push(e));
+  const code = await new Promise((resolve) => cap.emitter.on("exit", resolve));
+  assert.equal(code, 1);
+  assert.equal(events[0].type, "error");
+  assert.equal(events[0].code, "local_model");
+  assert.match(events[0].message, /hark tinyasr install zh-CN/);
+});
+
+test("the model menu says which download a language needs, and offers it", () => {
+  const item = engineItems({}, env({ packs: false }), "zh-CN").find((i) => i.value === "tinyasr");
+  assert.match(item.label, /TinyASR · .*download/);
+  const need = item.needs.find((n) => n.start);
+  assert.ok(need, "an install the dialog can run");
+  assert.equal(need.blocking, true);
+  assert.equal(need.button, "Download the model & Start");
+  assert.match(need.installNote, /to ~?\/?.*tinyasr\/models/);
+  // With everything here, there is nothing to say about TinyASR at all.
+  assert.equal(engineItems({}, env(), "zh-CN").find((i) => i.value === "tinyasr").label, "TinyASR");
+});
+
+test("a language the model doesn't know is a need of its own", () => {
+  const item = engineItems({}, env(), "xx-YY").find((i) => i.value === "tinyasr");
+  assert.match(item.label, /doesn't know xx-YY/);
+  assert.equal(item.needs[0].blocking, true);
+  // Before a language is picked, the menu says nothing about one.
+  assert.equal(engineItems({}, env()).find((i) => i.value === "tinyasr").label, "TinyASR");
+});
