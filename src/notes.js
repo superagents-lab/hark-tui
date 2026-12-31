@@ -83,6 +83,39 @@ export const NOTE_AGENTS = [
  * settings written by hand, a command (`command`). { argv, from, label }, or null when nothing
  * is set up.
  */
+/** The Model list's last item: type a model the list doesn't have. */
+export const OTHER_MODEL = "\u0000other";
+
+/** The model the Notes dialog stands for; one the list doesn't know goes in Other. */
+export function settleModel(modal) {
+  const list = modal.models[modal.agent];
+  if (!Array.isArray(list)) return;
+  if (modal.model == null) modal.model = list[0]?.value ?? "";
+  else if (modal.model !== OTHER_MODEL && !list.some((m) => m.value === modal.model)) {
+    modal.other = modal.model;
+    modal.model = OTHER_MODEL;
+  }
+}
+
+/** How hard the chosen agent can think with the chosen model. */
+export function effortItems(modal) {
+  const list = modal.models[modal.agent];
+  const model = Array.isArray(list) ? list.find((m) => m.value === modal.model) : null;
+  return effortsFor(modal.agent, model).map((e) => ({ value: e, label: e }));
+}
+
+/** The notes settings the dialog stands for; an effort the model can't do becomes one it can. */
+export function notesDraft(modal) {
+  const efforts = effortItems(modal).map((e) => e.value);
+  const effort = !efforts.length || efforts.includes(modal.effort) ? modal.effort : efforts.includes(DEFAULT_EFFORT) ? DEFAULT_EFFORT : efforts[0];
+  return {
+    agent: modal.agent,
+    model: modal.model === OTHER_MODEL ? modal.other.trim() : modal.model || "",
+    effort,
+    auto: modal.auto,
+  };
+}
+
 export function notesRunner(notes = {}) {
   const agent = NOTE_AGENTS.find((a) => a.id === notes.agent);
   if (agent) {

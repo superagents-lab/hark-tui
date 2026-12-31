@@ -9,7 +9,7 @@ import { agentServer } from "tui/agent";
 import { ENGINES, engineInfo, engineItems, engineNeeds, engineStopMs, listLocales, resolveEngine, startCapture } from "./capture.js";
 import { serveControl } from "./control.js";
 import { installSkill, removeSkill, skillStatus } from "./skill.js";
-import { DEFAULT_EFFORT, NOTE_AGENTS, NOTE_LANGUAGES, NotesWorker, effortsFor, installed, listModels, notesRunner, testRunner } from "./notes.js";
+import { DEFAULT_EFFORT, NOTE_AGENTS, NOTE_LANGUAGES, NotesWorker, OTHER_MODEL, effortItems, installed, listModels, notesDraft, notesRunner, settleModel, testRunner } from "./notes.js";
 import {
   clearCurrent,
   createSession,
@@ -701,39 +701,6 @@ export async function runTui(options = {}) {
     }
     settleModel(modal);
     schedule();
-  }
-
-  // The Model list's last item: type a model the list doesn't have.
-  const OTHER_MODEL = "\u0000other";
-
-  /** The model the dialog stands for; one the list doesn't know goes in Other. */
-  function settleModel(modal) {
-    const list = modal.models[modal.agent];
-    if (!Array.isArray(list)) return;
-    if (modal.model == null) modal.model = list[0]?.value ?? "";
-    else if (modal.model !== OTHER_MODEL && !list.some((m) => m.value === modal.model)) {
-      modal.other = modal.model;
-      modal.model = OTHER_MODEL;
-    }
-  }
-
-  /** How hard the chosen agent can think with the chosen model. */
-  function effortItems(modal) {
-    const list = modal.models[modal.agent];
-    const model = Array.isArray(list) ? list.find((m) => m.value === modal.model) : null;
-    return effortsFor(modal.agent, model).map((e) => ({ value: e, label: e }));
-  }
-
-  /** The notes settings the dialog stands for; an effort the model can't do becomes one it can. */
-  function notesDraft(modal) {
-    const efforts = effortItems(modal).map((e) => e.value);
-    const effort = !efforts.length || efforts.includes(modal.effort) ? modal.effort : efforts.includes(DEFAULT_EFFORT) ? DEFAULT_EFFORT : efforts[0];
-    return {
-      agent: modal.agent,
-      model: modal.model === OTHER_MODEL ? modal.other.trim() : modal.model || "",
-      effort,
-      auto: modal.auto,
-    };
   }
 
   /** Test: ask the chosen agent for one word, and say how that went. */

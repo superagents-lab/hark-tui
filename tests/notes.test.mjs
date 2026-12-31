@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { NotesWorker, buildRecapPrompt, buildSummaryPrompt, commandName, nextJob, effortsFor, notesRunner, parseCodexModels, parsePiModels, runNotesCommand, testRunner, titleOf } from "../src/notes.js";
+import { NotesWorker, OTHER_MODEL, buildRecapPrompt, buildSummaryPrompt, commandName, effortItems, nextJob, effortsFor, notesDraft, notesRunner, parseCodexModels, parsePiModels, runNotesCommand, settleModel, testRunner, titleOf } from "../src/notes.js";
 import { loadConfig, saveConfig } from "../src/store.js";
 import { appendPost, createSession, readMeta, readPosts, renameSession } from "../src/store.js";
 
@@ -252,4 +252,30 @@ test("meeting notes written after the session ends reach transcript.md, and late
   appendPost(writer.id, { from: "claude", section: "recap", segment: 3, text: "- again" }, env);
   for (let i = 0; i < 3; i++) await worker.kick();
   assert.equal(readMeta(writer.id, env).title, "Weekly sync");
+});
+
+test("the Notes dialog settles on a model and an effort the agent can do", () => {
+  // The agent's list hasn't arrived yet: nothing to settle.
+  const loading = { agent: "claude", models: {}, model: null, other: "", effort: "low", auto: true };
+  settleModel(loading);
+  assert.equal(loading.model, null);
+
+  // With the list, the default is its first model.
+  const modal = { agent: "claude", models: { claude: [{ value: "sonnet", label: "Sonnet" }, { value: "opus", label: "Opus" }] }, model: null, other: "", effort: "low", auto: true };
+  settleModel(modal);
+  assert.equal(modal.model, "sonnet");
+  assert.deepEqual(notesDraft(modal), { agent: "claude", model: "sonnet", effort: "low", auto: true });
+
+  // A model the list doesn't know moves to Other, keeping what was typed.
+  settleModel({ ...modal, model: "my-own" });
+  const typed = { ...modal, model: "my-own" };
+  settleModel(typed);
+  assert.equal(typed.model, OTHER_MODEL);
+  assert.equal(typed.other, "my-own");
+  assert.deepEqual(notesDraft({ ...typed, other: "  my-own  " }), { agent: "claude", model: "my-own", effort: "low", auto: true });
+
+  // An effort the chosen model can't do falls back to one it can.
+  const efforts = effortItems(modal).map((e) => e.value);
+  const odd = notesDraft({ ...modal, effort: "not-a-real-effort" });
+  assert.ok(!efforts.length || efforts.includes(odd.effort), `${odd.effort} in ${efforts.join(",")}`);
 });
